@@ -5,4 +5,5 @@ export const roles = sqliteTable("roles", {
   name: text("name").notNull(),
   tokenBudget: integer("token_budget"),
   systemPrompt: text("system_prompt"),
+  memoryScope: text("memory_scope"),
 });
