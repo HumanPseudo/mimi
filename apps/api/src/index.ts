@@ -16,7 +16,10 @@ app.post('/test-session', async (c) => {
   }
 })
 
+const parsedPort = Number.parseInt(process.env.PORT ?? "7777", 10)
+const port = Number.isFinite(parsedPort) ? parsedPort : 7777
+
 export default {
-  port: 7777,
+  port,
   fetch: app.fetch,
 }
