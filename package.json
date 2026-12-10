@@ -1,0 +1,11 @@
+{
+  "name": "harness",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "bun run --cwd apps/api dev"
+  }
+}

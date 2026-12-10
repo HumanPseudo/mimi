@@ -1,0 +1,1 @@
+export type RoleConfig = { name: string; tools: string[] }
