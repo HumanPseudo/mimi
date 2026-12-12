@@ -127,7 +127,6 @@ runsRoute.post("/", async (c) => {
     const session = await createHarnessSession({
       allowedTools,
       systemPrompt: resolved.effective.systemPrompt,
-      memoryScope: resolved.effective.memoryScope,
       model: policy
         ? {
             providerName: policy.providerName,
