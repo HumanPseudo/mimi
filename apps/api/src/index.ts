@@ -30,7 +30,7 @@ app.post('/test-session', async (c) => {
     const allowedTools = allowedToolRows.map((row) => row.name)
 
     const session = await createHarnessSession({ allowedTools })
-    const result = await session.prompt('List the files in the current directory')
+    const result = await session.prompt('List the files in the current directory.')
     return c.json({ ok: true, roleId: role.id, allowedTools, result })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
