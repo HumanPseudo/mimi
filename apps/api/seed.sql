@@ -84,3 +84,60 @@ INSERT OR IGNORE INTO budgets (id, scope_type, scope_id, period, limit_tokens, l
   ('budget_global_monthly', 'global', NULL,         'monthly', 2000000, 20000000, NULL, 'warn',             1),
   ('budget_openai_monthly', 'provider_account', 'acct_openai_api', 'monthly', NULL, 15000000, NULL, 'require_approval', 1),
   ('budget_sec_agent',      'agent',  'agent_sec',  'monthly', NULL,    5000000,  NULL, 'warn',             1);
+
+-- NVIDIA (free tier, OpenAI-compatible). Key is read from env; auth_ref is a reference only.
+INSERT OR IGNORE INTO providers (id, name, kind, base_url, created_at) VALUES
+  ('prov_nvidia', 'NVIDIA', 'cloud', 'https://integrate.api.nvidia.com/v1', strftime('%s','now')*1000);
+
+INSERT OR IGNORE INTO provider_accounts (id, provider_id, name, billing_type, auth_ref, status, monthly_cost_micro, reset_day, meta_json, created_at) VALUES
+  ('acct_nvidia_free', 'prov_nvidia', 'NVIDIA Free', 'api_tokens', 'env:NVIDIA_API_KEY', 'active', NULL, 1, '{"plan":"free-tier","note":"rate-limited; verify model keys at build.nvidia.com"}', strftime('%s','now')*1000);
+
+-- Small/free-first models (confirm model_key matches NVIDIA catalog)
+INSERT OR IGNORE INTO ai_models (
+  id, provider_id, model_key, display_name, is_uncensored, tags_json,
+  input_cost_per_1m_micro, output_cost_per_1m_micro, context_window, supports_tools, is_active
+) VALUES
+  ('model_nv_llama32_1b', 'prov_nvidia', 'meta/llama-3.2-1b-instruct', 'Llama 3.2 1B Instruct (NVIDIA)', 0, '["small","free","cheap","default"]', 0, 0, 131072, 1, 0),
+  ('model_nv_llama32_3b', 'prov_nvidia', 'meta/llama-3.2-3b-instruct', 'Llama 3.2 3B Instruct (NVIDIA)', 0, '["small","free","cheap","default"]', 0, 0, 131072, 1, 0),
+  ('model_nv_minimax_m31_flash', 'prov_nvidia', 'minimaxai/minimax-m3.1-flash', 'MiniMax M3.1 Flash (NVIDIA)', 0, '["small","free","cheap","default","fast"]', 0, 0, 131072, 0, 1);
+
+-- Routing: prefer small/free NVIDIA for default/cheap; keep paid/local fallbacks.
+-- Dev
+INSERT OR IGNORE INTO agent_model_policies (id, agent_id, provider_account_id, model_id, priority, task_scope, mode, enabled, notes) VALUES
+  ('amp_dev_default_nv',   'agent_dev', 'acct_nvidia_free', 'model_nv_minimax_m31_flash', 1, 'default', 'primary',  1, 'Free small NVIDIA first (verified)'),
+  ('amp_dev_default_nv_legacy', 'agent_dev', 'acct_nvidia_free', 'model_nv_llama32_3b', 3, 'default', 'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)'),
+  ('amp_dev_cheap_nv',     'agent_dev', 'acct_nvidia_free', 'model_nv_minimax_m31_flash', 1, 'cheap',   'primary',  1, 'Free/cheap NVIDIA first (verified)'),
+  ('amp_dev_cheap_nv_legacy', 'agent_dev', 'acct_nvidia_free', 'model_nv_llama32_1b', 3, 'cheap', 'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)'),
+  ('amp_dev_default_local','agent_dev', 'acct_ollama_local','model_llama31_abliterated', 2, 'default', 'fallback', 1, 'Local fallback'),
+  ('amp_dev_quality_paid', 'agent_dev', 'acct_openai_api',  'model_gpt41_mini',    1, 'quality', 'primary',  1, 'Paid for quality/review');
+
+-- Security (keep sensitive local primary; add free default/cheap)
+INSERT OR IGNORE INTO agent_model_policies (id, agent_id, provider_account_id, model_id, priority, task_scope, mode, enabled, notes) VALUES
+  ('amp_sec_default_nv', 'agent_sec', 'acct_nvidia_free', 'model_nv_minimax_m31_flash', 1, 'default', 'primary', 1, 'Free small NVIDIA first (verified)'),
+  ('amp_sec_default_nv_legacy', 'agent_sec', 'acct_nvidia_free', 'model_nv_llama32_3b', 3, 'default', 'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)'),
+  ('amp_sec_cheap_nv',   'agent_sec', 'acct_nvidia_free', 'model_nv_minimax_m31_flash', 1, 'cheap', 'primary', 1, 'Free/cheap NVIDIA first (verified)'),
+  ('amp_sec_cheap_nv_legacy', 'agent_sec', 'acct_nvidia_free', 'model_nv_llama32_1b', 3, 'cheap', 'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)');
+
+-- DevOps
+INSERT OR IGNORE INTO agent_model_policies (id, agent_id, provider_account_id, model_id, priority, task_scope, mode, enabled, notes) VALUES
+  ('amp_devops_default_nv',        'agent_devops', 'acct_nvidia_free', 'model_nv_minimax_m31_flash', 1, 'default', 'primary',  1, 'Free small NVIDIA first (verified)'),
+  ('amp_devops_default_local',     'agent_devops', 'acct_ollama_local','model_llama31_abliterated', 2, 'default', 'fallback', 1, 'Local fallback'),
+  ('amp_devops_default_nv_legacy', 'agent_devops', 'acct_nvidia_free', 'model_nv_llama32_3b',        3, 'default', 'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)'),
+  ('amp_devops_cheap_nv',          'agent_devops', 'acct_nvidia_free', 'model_nv_minimax_m31_flash', 1, 'cheap',   'primary',  1, 'Free/cheap NVIDIA first (verified)'),
+  ('amp_devops_cheap_nv_legacy',  'agent_devops', 'acct_nvidia_free', 'model_nv_llama32_1b',        3, 'cheap',   'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)');
+
+-- Audio
+INSERT OR IGNORE INTO agent_model_policies (id, agent_id, provider_account_id, model_id, priority, task_scope, mode, enabled, notes) VALUES
+  ('amp_audio_default_nv',        'agent_audio', 'acct_nvidia_free', 'model_nv_minimax_m31_flash', 1, 'default', 'primary',  1, 'Free small NVIDIA first (verified)'),
+  ('amp_audio_default_local',     'agent_audio', 'acct_ollama_local','model_llama31_abliterated', 2, 'default', 'fallback', 1, 'Local fallback'),
+  ('amp_audio_default_nv_legacy','agent_audio', 'acct_nvidia_free', 'model_nv_llama32_3b',        3, 'default', 'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)'),
+  ('amp_audio_cheap_nv',          'agent_audio', 'acct_nvidia_free', 'model_nv_minimax_m31_flash', 1, 'cheap',   'primary',  1, 'Free/cheap NVIDIA first (verified)'),
+  ('amp_audio_cheap_nv_legacy',  'agent_audio', 'acct_nvidia_free', 'model_nv_llama32_1b',        3, 'cheap',   'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)');
+
+-- Video
+INSERT OR IGNORE INTO agent_model_policies (id, agent_id, provider_account_id, model_id, priority, task_scope, mode, enabled, notes) VALUES
+  ('amp_video_default_nv',        'agent_video', 'acct_nvidia_free', 'model_nv_minimax_m31_flash', 1, 'default', 'primary',  1, 'Free small NVIDIA first (verified)'),
+  ('amp_video_default_local',     'agent_video', 'acct_ollama_local','model_llama31_abliterated', 2, 'default', 'fallback', 1, 'Local fallback'),
+  ('amp_video_default_nv_legacy','agent_video', 'acct_nvidia_free', 'model_nv_llama32_3b',        3, 'default', 'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)'),
+  ('amp_video_cheap_nv',          'agent_video', 'acct_nvidia_free', 'model_nv_minimax_m31_flash', 1, 'cheap',   'primary',  1, 'Free/cheap NVIDIA first (verified)'),
+  ('amp_video_cheap_nv_legacy',  'agent_video', 'acct_nvidia_free', 'model_nv_llama32_1b',        3, 'cheap',   'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)');
