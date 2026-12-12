@@ -27,6 +27,42 @@ docs/
   harness-db-model.md # Database model reference
 ```
 
+## Quick start
+
+```bash
+bun install
+cp apps/api/.env.example apps/api/.env
+bun run --cwd apps/api db:migrate
+bun run --cwd apps/api db:seed
+bun run dev:api
+```
+
+The API listens on `PORT` (default `7777`) and uses `DATABASE_URL` from `apps/api/.env` (default `./harness.db`, resolved relative to `apps/api/`).
+
+### Database scripts (`apps/api`)
+
+- `bun run db:migrate` — apply SQL migrations from `apps/api/drizzle` (safe to re-run).
+- `bun run db:seed` — apply `apps/api/seed.sql` (idempotent inserts).
+- `bun run db:reset` — **destructive/local only**: requires `CONFIRM_RESET=1`, refuses `:memory:` and paths outside `apps/api/`, then recreates the DB + migrate + seed.
+
+Example reset:
+
+```bash
+CONFIRM_RESET=1 bun run --cwd apps/api db:reset
+```
+
+## API
+
+- `GET /` — health text.
+- `GET /agents/tree` — role → agents hierarchy (read-only). Includes agent id/status/maxSteps, role config, effective config (agent override or role default), model routing (provider/account/model, task scope/priority/mode), and effective tools (agent overrides or inherited role tools). Secret refs (`auth_ref`) are never returned.
+- `POST /test-session` — runs a test Pi session for a role (`{ "roleId"?: string }`).
+
+Example:
+
+```bash
+curl http://localhost:7777/agents/tree
+```
+
 ## Database
 
 The API uses SQLite (`DATABASE_URL`, defaults to `./harness.db`) with Drizzle schema definitions in `apps/api/src/db/schemas`.
