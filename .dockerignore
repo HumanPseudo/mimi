@@ -1,0 +1,4 @@
+# The lab image only needs its Dockerfile; keep the build context minimal.
+*
+!Dockerfile
+!.dockerignore

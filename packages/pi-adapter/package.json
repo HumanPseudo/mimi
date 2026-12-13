@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "latest",
-    "@harness/shared": "workspace:*"
+    "@harness/shared": "workspace:*",
+    "matchlock-sdk": "^0.3.1"
   }
 }

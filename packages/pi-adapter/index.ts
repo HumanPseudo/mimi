@@ -1,13 +1,33 @@
 import {
   createAgentSession,
+  createBashToolDefinition,
   DefaultResourceLoader,
+  ModelRuntime,
   SessionManager,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai/compat";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { startSandbox, type SandboxConfig, type SandboxRuntime } from "./sandbox";
+
+export type { SandboxConfig, SandboxInfo, SandboxRuntime } from "./sandbox";
+export {
+  assertAllowHostsWithinScope,
+  normalizeAllowHosts,
+  startSandbox,
+} from "./sandbox";
+
+type AgentSession = Awaited<ReturnType<typeof createAgentSession>>["session"];
+
+export type HarnessSession = AgentSession & {
+  /** Stops and removes the Matchlock microVM, when one was created. */
+  close(): Promise<void>;
+  sandbox?: SandboxRuntime;
+};
 
 export type HarnessModelConfig = {
   providerName: string;
+  providerKind?: string | null;
   modelKey: string;
   displayName: string;
   baseUrl: string | null;
@@ -27,17 +47,25 @@ function resolveApiKey(authRef?: string | null): { apiKey?: string; envName?: st
   return { apiKey: apiKey || undefined, envName };
 }
 
-function toModel(cfg: HarnessModelConfig): { model?: Model<any>; missingEnv?: string } {
+function toModel(cfg: HarnessModelConfig): {
+  model?: Model<any>;
+  apiKey?: string;
+  providerId?: string;
+  local: boolean;
+  missingEnv?: string;
+} {
   const { apiKey, envName } = resolveApiKey(cfg.apiKeyEnvRef);
   if (cfg.apiKeyEnvRef && envName && !apiKey) {
-    return { missingEnv: envName };
+    return { local: false, missingEnv: envName };
   }
 
+  const providerId = cfg.providerName.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+  const local = cfg.providerKind === "local";
   const model: Model<any> = {
     id: cfg.modelKey,
     name: cfg.displayName || cfg.modelKey,
     api: "openai-completions",
-    provider: cfg.providerName.toLowerCase().replace(/[^a-z0-9-]+/g, "-"),
+    provider: providerId,
     baseUrl: cfg.baseUrl ?? "",
     reasoning: false,
     input: ["text"],
@@ -52,31 +80,91 @@ function toModel(cfg: HarnessModelConfig): { model?: Model<any>; missingEnv?: st
     headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
   };
 
-  return { model };
+  return { model, apiKey, providerId, local };
 }
 
 export async function createHarnessSession(roleConfig: {
   allowedTools: string[];
   systemPrompt?: string | null;
   model?: HarnessModelConfig | null;
-}) {
+  sandbox?: SandboxConfig | null;
+}): Promise<HarnessSession> {
   const built = roleConfig.model ? toModel(roleConfig.model) : null;
   if (built?.missingEnv) {
     throw new Error(`missing_api_key_env:${built.missingEnv}`);
   }
 
-  const loader = new DefaultResourceLoader({
-    cwd: process.cwd(),
-    agentDir: getAgentDir(),
-    systemPromptOverride: () => roleConfig.systemPrompt ?? "",
-  });
-  await loader.reload();
+  const modelRuntime =
+    built?.model && built.providerId
+      ? await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false })
+      : undefined;
 
-  const { session } = await createAgentSession({
-    sessionManager: SessionManager.inMemory(),
-    tools: roleConfig.allowedTools,
-    resourceLoader: loader,
-    ...(built?.model ? { model: built.model } : {}),
-  });
-  return session;
+  if (modelRuntime && built?.providerId && (built.apiKey || built.local)) {
+    // Pi requires a configured credential even when the provider needs none.
+    // Local OpenAI-compatible runtimes accept any bearer token; cloud providers
+    // use the key resolved from the account's env reference.
+    modelRuntime.registerProvider(built.providerId, {
+      name: roleConfig.model?.providerName ?? built.providerId,
+      baseUrl: roleConfig.model?.baseUrl ?? undefined,
+      api: "openai-completions",
+      apiKey: built.apiKey ?? "local",
+      authHeader: !built.local,
+    });
+  }
+
+  const requestedTools = roleConfig.allowedTools.map((name) => name.trim()).filter(Boolean);
+  let allowedTools = requestedTools;
+  let sandbox: SandboxRuntime | null = null;
+
+  if (roleConfig.sandbox) {
+    // Host-side read/grep/edit would escape the microVM. Only the sandboxed
+    // bash tool may run while a sandbox is attached.
+    if (!requestedTools.includes("bash")) {
+      throw new Error("sandbox_requires_bash_tool");
+    }
+    sandbox = await startSandbox(roleConfig.sandbox);
+    allowedTools = ["bash"];
+  }
+
+  try {
+    const loader = new DefaultResourceLoader({
+      cwd: process.cwd(),
+      agentDir: getAgentDir(),
+      systemPromptOverride: () => roleConfig.systemPrompt ?? "",
+    });
+    await loader.reload();
+
+    const customTools: ToolDefinition[] = sandbox
+      ? [
+          createBashToolDefinition(sandbox.info.workingDir, {
+            operations: sandbox.operations,
+            exposeSessionEnvironment: false,
+          }) as unknown as ToolDefinition,
+        ]
+      : [];
+
+    const { session } = await createAgentSession({
+      sessionManager: SessionManager.inMemory(),
+      tools: allowedTools,
+      resourceLoader: loader,
+      customTools,
+      ...(modelRuntime ? { modelRuntime } : {}),
+      ...(built?.model ? { model: built.model } : {}),
+    });
+
+    let closed = false;
+    const harnessSession = Object.assign(session, {
+      sandbox: sandbox ?? undefined,
+      async close() {
+        if (closed) return;
+        closed = true;
+        await sandbox?.close();
+      },
+    });
+
+    return harnessSession as HarnessSession;
+  } catch (error) {
+    await sandbox?.close();
+    throw error;
+  }
 }

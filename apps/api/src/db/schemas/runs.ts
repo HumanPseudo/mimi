@@ -21,6 +21,8 @@ export const runs = sqliteTable(
     providerAccountId: text("provider_account_id").references(() => providerAccounts.id),
     modelId: text("model_id").references(() => aiModels.id),
     routingReason: text("routing_reason"),
+    targetScope: text("target_scope"),
+    parentRunId: text("parent_run_id"),
     startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
     endedAt: integer("ended_at", { mode: "timestamp_ms" }),
     error: text("error"),
@@ -29,5 +31,6 @@ export const runs = sqliteTable(
   (table) => [
     index("runs_agent_started_idx").on(table.agentId, table.startedAt),
     index("runs_status_idx").on(table.status),
+    index("runs_parent_run_id_idx").on(table.parentRunId),
   ],
 );

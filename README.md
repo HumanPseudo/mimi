@@ -9,7 +9,8 @@ It is built around a Bun + Hono API, Drizzle ORM with SQLite, and a Pi adapter f
 - **Role templates** (`roles`, `role_tools`): reusable defaults for prompts, memory scope, token budgets, and allowed tools.
 - **Agents** (`agents`, `agent_tools`): role-scoped agents with per-agent overrides and approval settings.
 - **Model routing** (`providers`, `provider_accounts`, `ai_models`, `agent_model_policies`): route work across local models and paid APIs by task scope and priority.
-- **Run tracking** (`runs`, `messages`, `tool_calls`, `run_state`): store execution data, tool usage, and resumable state.
+- **Run tracking** (`runs`, `messages`, `tool_calls`, `run_state`): store execution data, tool usage, resumable state, declared target scope, and parent/child run chains.
+- **Sandboxed execution** (Matchlock microVM): run authorized lab commands in a disposable Kali image with a strict network allow-list.
 - **Human-in-the-loop** (`approval_requests`): approval records for sensitive tool calls, routing changes, or budget overrides.
 - **Usage and budgets** (`usage_events`, `budgets`): token/cost/request tracking and limits by scope.
 - **RAG schema** (`knowledge_*`, `retrieval_*`): source/document/chunk/retrieval tables for context retrieval with provenance.
@@ -24,7 +25,13 @@ packages/
   pi-adapter/         # Pi session adapter
   shared/             # Shared types/schemas
 docs/
+  api.md              # Endpoint reference and error codes
+  architecture.md     # Components and request lifecycle
   harness-db-model.md # Database model reference
+  routing.md          # Model routing and NIST scopes
+  pentest-lab.md      # Authorized lab workflow and sandbox rules
+  adr/                # Architecture decisions
+Dockerfile            # Kali rolling lab image (nmap, nikto, gobuster, sqlmap, dirb, whatweb)
 ```
 
 ## Quick start
@@ -56,12 +63,49 @@ CONFIRM_RESET=1 bun run --cwd apps/api db:reset
 - `GET /` — health text.
 - `GET /agents/tree` — role → agents hierarchy (read-only). Includes agent id/status/maxSteps, role config, effective config (agent override or role default), model routing (provider/account/model, task scope/priority/mode), and effective tools (agent overrides or inherited role tools). Secret refs (`auth_ref`) are never returned.
 - `POST /test-session` — runs a test Pi session for a role (`{ "roleId"?: string }`).
+- `GET /runs` — recent runs.
+- `GET /runs/:id` — one run with messages, tool calls, usage, and state.
+- `GET /runs/:id/chain` — planner → executor → reviewer chain from any member.
+- `POST /runs` — create and execute a run, optionally inside a Matchlock sandbox.
+
+See `docs/api.md` for request/response schemas and error codes.
 
 Example:
 
 ```bash
 curl http://localhost:7777/agents/tree
 ```
+
+## Sandboxed lab work
+
+Build the Kali image and verify Matchlock:
+
+```bash
+docker build -t mi-lab-tools:latest .   # or: matchlock build -t mi-lab-tools:latest .
+matchlock diagnose
+bun run --cwd apps/api sandbox:smoke
+```
+
+If the Docker CLI targets a rootless socket that is not running, use
+`DOCKER_HOST=unix:///var/run/docker.sock` for a system daemon.
+
+Then require a scope and allow-list on the run:
+
+```bash
+curl -sS -X POST http://localhost:7777/runs \
+  -H 'content-type: application/json' \
+  -d '{
+    "agentId": "agent_sec",
+    "taskScope": "nist_execution",
+    "targetScope": "192.168.56.0/24 (local lab)",
+    "input": "Scan 192.168.56.10 for open services.",
+    "sandbox": { "image": "mi-lab-tools:latest", "allowHosts": ["192.168.56.10"] }
+  }'
+```
+
+Global wildcards are rejected, and every host must appear in `targetScope`.
+Use this only against systems you own or are authorized to test. Read
+`docs/pentest-lab.md` before running the planner/executor/reviewer loop.
 
 ## Database
 

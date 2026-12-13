@@ -20,7 +20,7 @@ INSERT OR IGNORE INTO roles (id, name, description, token_budget, memory_scope, 
 
 -- System prompts
 UPDATE roles SET system_prompt = 'You are a software development assistant. Prefer small, verifiable changes.' WHERE id = 'role_dev';
-UPDATE roles SET system_prompt = 'You are a cybersecurity analyst. Document findings with evidence.' WHERE id = 'role_sec';
+UPDATE roles SET system_prompt = 'You are a cybersecurity analyst operating only inside an authorized lab. Document findings with evidence and stay strictly within the target scope.' WHERE id = 'role_sec';
 UPDATE roles SET system_prompt = 'You are a DevOps engineer. Prefer idempotent automation.' WHERE id = 'role_devops';
 UPDATE roles SET system_prompt = 'You are an audio engineer. Use ffmpeg for all processing.' WHERE id = 'role_audio';
 UPDATE roles SET system_prompt = 'You are a video editor. Optimize renders and document parameters.' WHERE id = 'role_video';
@@ -33,6 +33,7 @@ INSERT OR IGNORE INTO role_tools (role_id, tool_id) VALUES
   ('role_dev',    'tool_edit'),
   ('role_dev',    'tool_git'),
   ('role_sec',    'tool_read'),
+  ('role_sec',    'tool_bash'),
   ('role_sec',    'tool_grep'),
   ('role_sec',    'tool_nmap'),
   ('role_devops', 'tool_read'),
@@ -117,6 +118,12 @@ INSERT OR IGNORE INTO agent_model_policies (id, agent_id, provider_account_id, m
   ('amp_sec_default_nv_legacy', 'agent_sec', 'acct_nvidia_free', 'model_nv_llama32_3b', 3, 'default', 'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)'),
   ('amp_sec_cheap_nv',   'agent_sec', 'acct_nvidia_free', 'model_nv_minimax_m31_flash', 1, 'cheap', 'primary', 1, 'Free/cheap NVIDIA first (verified)'),
   ('amp_sec_cheap_nv_legacy', 'agent_sec', 'acct_nvidia_free', 'model_nv_llama32_1b', 3, 'cheap', 'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)');
+
+-- NIST SP 800-115 loop: large model plans/reviews, local executor runs commands.
+INSERT OR IGNORE INTO agent_model_policies (id, agent_id, provider_account_id, model_id, priority, task_scope, mode, enabled, notes) VALUES
+  ('amp_sec_nist_planning',  'agent_sec', 'acct_openai_api',   'model_gpt41_mini',          1, 'nist_planning',  'primary', 1, 'Large model decomposes the authorized NIST phase into atomic instructions'),
+  ('amp_sec_nist_execution', 'agent_sec', 'acct_ollama_local', 'model_llama31_abliterated', 1, 'nist_execution', 'primary', 1, 'Local model executes inside Matchlock; lab traffic never goes to a cloud provider'),
+  ('amp_sec_nist_review',    'agent_sec', 'acct_openai_api',   'model_gpt41_mini',          1, 'nist_review',    'primary', 1, 'Large model audits executor tool_calls against the original instruction');
 
 -- DevOps
 INSERT OR IGNORE INTO agent_model_policies (id, agent_id, provider_account_id, model_id, priority, task_scope, mode, enabled, notes) VALUES

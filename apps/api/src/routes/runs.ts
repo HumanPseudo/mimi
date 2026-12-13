@@ -4,14 +4,120 @@ import { db } from "../db";
 import { runs, messages, toolCalls, usageEvents, runState } from "../db/schema";
 import { makeId } from "../lib/ids";
 import { pickModelPolicy, resolveAgent, toPublicPolicy } from "../lib/agent-runtime";
-import { createHarnessSession } from "@harness/pi-adapter";
+import {
+  assertAllowHostsWithinScope,
+  createHarnessSession,
+  normalizeAllowHosts,
+  type HarnessSession,
+  type SandboxConfig,
+} from "@harness/pi-adapter";
+
+type SandboxBody = {
+  image?: string;
+  allowHosts?: unknown;
+  allowPrivateIps?: boolean;
+  cpus?: number;
+  memoryMb?: number;
+  workingDir?: string;
+  timeoutSeconds?: number;
+  dnsServers?: string[];
+  binaryPath?: string;
+};
 
 type RunBody = {
   agentId?: string;
   input?: string;
   taskScope?: string;
   title?: string;
+  targetScope?: unknown;
+  parentRunId?: string;
+  sandbox?: SandboxBody | null;
 };
+
+function parseTargetScope(value: unknown): string | null {
+  if (Array.isArray(value)) {
+    const items = value
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    return items.length > 0 ? items.join(", ").slice(0, 4000) : null;
+  }
+  if (typeof value === "string" && value.trim()) return value.trim().slice(0, 4000);
+  return null;
+}
+
+function parseSandbox(value: unknown, targetScope: string | null): SandboxConfig | null {
+  if (value === undefined || value === null || value === false) return null;
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("sandbox_invalid");
+  if (!targetScope) throw new Error("target_scope_required");
+
+  const body = value as SandboxBody;
+  const allowHosts = normalizeAllowHosts(body.allowHosts);
+  assertAllowHostsWithinScope(allowHosts, targetScope);
+
+  const image =
+    typeof body.image === "string" && body.image.trim()
+      ? body.image.trim()
+      : (process.env.MIMI_SANDBOX_IMAGE ?? "mi-lab-tools:latest");
+
+  return {
+    image,
+    allowHosts,
+    allowPrivateIps: typeof body.allowPrivateIps === "boolean" ? body.allowPrivateIps : undefined,
+    cpus: Number.isFinite(body.cpus) ? Number(body.cpus) : undefined,
+    memoryMb: Number.isFinite(body.memoryMb) ? Number(body.memoryMb) : undefined,
+    workingDir: typeof body.workingDir === "string" && body.workingDir.trim() ? body.workingDir.trim() : undefined,
+    timeoutSeconds: Number.isFinite(body.timeoutSeconds) ? Number(body.timeoutSeconds) : undefined,
+    dnsServers: Array.isArray(body.dnsServers)
+      ? body.dnsServers.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : undefined,
+    binaryPath: typeof body.binaryPath === "string" && body.binaryPath.trim() ? body.binaryPath.trim() : undefined,
+  };
+}
+
+function taskScopeOf(run: typeof runs.$inferSelect): string {
+  try {
+    const meta = run.metaJson ? JSON.parse(run.metaJson) : null;
+    return typeof meta?.taskScope === "string" ? meta.taskScope : "default";
+  } catch {
+    return "default";
+  }
+}
+
+async function collectChainRuns(rootId: string, limit = 50): Promise<Array<typeof runs.$inferSelect>> {
+  const collected: Array<typeof runs.$inferSelect> = [];
+  const seen = new Set<string>();
+  const queue = [rootId];
+
+  while (queue.length > 0 && collected.length < limit) {
+    const id = queue.shift();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    const run = await db.query.runs.findFirst({ where: eq(runs.id, id) });
+    if (!run) continue;
+    collected.push(run);
+
+    const children = await db.select({ id: runs.id }).from(runs).where(eq(runs.parentRunId, id));
+    for (const child of children) {
+      if (!seen.has(child.id)) queue.push(child.id);
+    }
+  }
+
+  const rank = (run: typeof runs.$inferSelect): number => {
+    const scope = taskScopeOf(run);
+    if (scope === "nist_planning") return 0;
+    if (scope === "nist_execution") return 1;
+    if (scope === "nist_review") return 2;
+    return 3;
+  };
+
+  return collected.sort((a, b) => {
+    const byRank = rank(a) - rank(b);
+    if (byRank !== 0) return byRank;
+    return a.startedAt.getTime() - b.startedAt.getTime();
+  });
+}
 
 function safeJson(value: unknown): string {
   try {
@@ -48,6 +154,42 @@ runsRoute.get("/", async (c) => {
   return c.json({ ok: true, runs: rows });
 });
 
+runsRoute.get("/:id/chain", async (c) => {
+  const id = c.req.param("id");
+  const requested = await db.query.runs.findFirst({ where: eq(runs.id, id) });
+  if (!requested) return c.json({ ok: false, error: "run_not_found" }, 404);
+
+  let root = requested;
+  const seen = new Set<string>();
+  for (let depth = 0; root.parentRunId && depth < 20; depth += 1) {
+    if (seen.has(root.id)) break;
+    seen.add(root.id);
+    const parent = await db.query.runs.findFirst({ where: eq(runs.id, root.parentRunId) });
+    if (!parent) break;
+    root = parent;
+  }
+
+  const chain = await collectChainRuns(root.id);
+  const runsWithTools = await Promise.all(
+    chain.map(async (run) => {
+      const tcs = await db
+        .select()
+        .from(toolCalls)
+        .where(eq(toolCalls.runId, run.id))
+        .orderBy(toolCalls.startedAt);
+      return { ...run, taskScope: taskScopeOf(run), toolCalls: tcs };
+    }),
+  );
+
+  return c.json({
+    ok: true,
+    rootRunId: root.id,
+    requestedRunId: id,
+    count: runsWithTools.length,
+    runs: runsWithTools,
+  });
+});
+
 runsRoute.get("/:id", async (c) => {
   const id = c.req.param("id");
   const run = await db.query.runs.findFirst({ where: eq(runs.id, id) });
@@ -69,10 +211,25 @@ runsRoute.post("/", async (c) => {
   const input = typeof body.input === "string" ? body.input.trim() : "";
   const taskScope = typeof body.taskScope === "string" && body.taskScope.trim() ? body.taskScope.trim() : "default";
   const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : null;
+  const targetScope = parseTargetScope(body.targetScope);
+  const parentRunId =
+    typeof body.parentRunId === "string" && body.parentRunId.trim() ? body.parentRunId.trim() : null;
 
   if (!agentId) return c.json({ ok: false, error: "agentId_required" }, 400);
   if (!input) return c.json({ ok: false, error: "input_required" }, 400);
   if (input.length > 20000) return c.json({ ok: false, error: "input_too_large" }, 413);
+
+  let sandbox: SandboxConfig | null;
+  try {
+    sandbox = parseSandbox(body.sandbox, targetScope);
+  } catch (error) {
+    return c.json({ ok: false, error: error instanceof Error ? error.message : String(error) }, 400);
+  }
+
+  if (parentRunId) {
+    const parent = await db.query.runs.findFirst({ where: eq(runs.id, parentRunId) });
+    if (!parent) return c.json({ ok: false, error: "parent_run_not_found" }, 404);
+  }
 
   const resolved = await resolveAgent(agentId);
   if (!resolved) return c.json({ ok: false, error: "agent_not_found" }, 404);
@@ -81,9 +238,33 @@ runsRoute.post("/", async (c) => {
   const { policy, reason } = pickModelPolicy(resolved.routing, taskScope);
   const allowedTools = resolved.tools.filter((t) => t.enabled).map((t) => t.name);
 
+  if (sandbox && !allowedTools.includes("bash")) {
+    return c.json({ ok: false, error: "sandbox_requires_bash_tool" }, 400);
+  }
+
   const runId = makeId("run");
   const startedAt = new Date();
   const now = () => new Date();
+
+  const runMeta = {
+    taskScope,
+    toolSource: resolved.toolSource,
+    effective: resolved.effective,
+    selectedPolicyId: policy?.id ?? null,
+    targetScope,
+    parentRunId,
+    sandbox: sandbox
+      ? {
+          image: sandbox.image,
+          allowHosts: sandbox.allowHosts,
+          allowPrivateIps: sandbox.allowPrivateIps ?? null,
+          cpus: sandbox.cpus ?? null,
+          memoryMb: sandbox.memoryMb ?? null,
+          workingDir: sandbox.workingDir ?? null,
+          timeoutSeconds: sandbox.timeoutSeconds ?? null,
+        }
+      : null,
+  };
 
   await db.insert(runs).values({
     id: runId,
@@ -95,13 +276,10 @@ runsRoute.post("/", async (c) => {
     providerAccountId: policy?.providerAccountId ?? null,
     modelId: policy?.modelId ?? null,
     routingReason: reason,
+    targetScope,
+    parentRunId,
     startedAt,
-    metaJson: safeJson({
-      taskScope,
-      toolSource: resolved.toolSource,
-      effective: resolved.effective,
-      selectedPolicyId: policy?.id ?? null,
-    }),
+    metaJson: safeJson(runMeta),
   });
 
   await db.insert(runState).values({
@@ -123,13 +301,16 @@ runsRoute.post("/", async (c) => {
   });
   await db.update(runState).set({ lastMessageSeq: 1, updatedAt: now() }).where(eq(runState.runId, runId));
 
+  let session: HarnessSession | null = null;
+
   try {
-    const session = await createHarnessSession({
+    session = await createHarnessSession({
       allowedTools,
       systemPrompt: resolved.effective.systemPrompt,
       model: policy
         ? {
             providerName: policy.providerName,
+            providerKind: policy.providerKind,
             modelKey: policy.modelKey,
             displayName: policy.modelDisplayName,
             baseUrl: policy.providerBaseUrl,
@@ -140,7 +321,16 @@ runsRoute.post("/", async (c) => {
             supportsTools: policy.supportsTools,
           }
         : null,
+      sandbox,
     });
+
+    if (session.sandbox) {
+      await db
+        .update(runs)
+        .set({ metaJson: safeJson({ ...runMeta, sandbox: session.sandbox.info }) })
+        .where(eq(runs.id, runId));
+    }
+
     const result = await session.prompt(input);
 
     // Persist session messages (best-effort; keeps a full audit trail)
@@ -153,6 +343,35 @@ runsRoute.post("/", async (c) => {
       await db.delete(messages).where(eq(messages.runId, runId));
       await db.delete(toolCalls).where(eq(toolCalls.runId, runId));
       seq = 0;
+
+      const recordToolResult = async (source: any, fallbackKey?: string) => {
+        const toolName = String(source?.toolName ?? source?.name ?? "unknown");
+        const key = String(source?.toolCallId ?? source?.id ?? fallbackKey ?? "");
+        const existing = key ? persistedToolCallIds.get(key) : undefined;
+        const isError = Boolean(source?.isError);
+        const resultJson = safeJson(source?.content ?? source);
+        const error = isError ? extractTextContent(source?.content) || "tool_error" : null;
+        const durationMs = Number.isFinite(source?.durationMs) ? Number(source.durationMs) : null;
+
+        if (existing) {
+          await db
+            .update(toolCalls)
+            .set({ status: isError ? "error" : "ok", resultJson, error, durationMs })
+            .where(eq(toolCalls.id, existing));
+        } else {
+          await db.insert(toolCalls).values({
+            id: makeId("tc"),
+            runId,
+            agentId: resolved.agent.id,
+            toolName,
+            resultJson,
+            status: isError ? "error" : "ok",
+            error,
+            durationMs,
+            startedAt: now(),
+          });
+        }
+      };
 
       for (const m of sessionMessages) {
         seq += 1;
@@ -188,33 +407,13 @@ runsRoute.post("/", async (c) => {
             });
           }
           if (part && typeof part === "object" && (part as any).type === "toolResult") {
-            const toolName = String((part as any).name ?? (part as any).toolName ?? "unknown");
-            const key = String((part as any).toolCallId ?? "");
-            const existing = key ? persistedToolCallIds.get(key) : undefined;
-            const isError = Boolean((part as any).isError);
-            if (existing) {
-              await db
-                .update(toolCalls)
-                .set({
-                  status: isError ? "error" : "ok",
-                  resultJson: safeJson((part as any).content ?? part),
-                  error: isError ? extractTextContent((part as any).content) || "tool_error" : null,
-                  durationMs: null,
-                })
-                .where(eq(toolCalls.id, existing));
-            } else {
-              await db.insert(toolCalls).values({
-                id: makeId("tc"),
-                runId,
-                agentId: resolved.agent.id,
-                toolName,
-                resultJson: safeJson((part as any).content ?? part),
-                status: isError ? "error" : "ok",
-                error: isError ? extractTextContent((part as any).content) || "tool_error" : null,
-                startedAt: now(),
-              });
-            }
+            await recordToolResult(part);
           }
+        }
+
+        // Pi stores tool output as a separate message with role "toolResult".
+        if (m?.role === "toolResult") {
+          await recordToolResult(m);
         }
       }
     } else {
@@ -310,5 +509,7 @@ runsRoute.post("/", async (c) => {
     }
 
     return c.json({ ok: false, error: "run_failed", runId, message: safeMessage }, 500);
+  } finally {
+    await session?.close().catch(() => undefined);
   }
 });

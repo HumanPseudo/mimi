@@ -24,6 +24,7 @@ erDiagram
     PROVIDER_ACCOUNTS ||--o{ RUNS : account_used
     AI_MODELS ||--o{ RUNS : model_used
 
+    RUNS ||--o{ RUNS : parent
     RUNS ||--|| RUN_STATE : state
     RUNS ||--o{ MESSAGES : logs
     RUNS ||--o{ TOOL_CALLS : logs
@@ -128,7 +129,7 @@ erDiagram
         text provider_account_id FK "NOT NULL -> provider_accounts.id"
         text model_id FK "NOT NULL -> ai_models.id"
         integer priority "NOT NULL (1 = first)"
-        text task_scope "default|sensitive|review|coding|cheap|quality"
+        text task_scope "default|sensitive|review|coding|cheap|quality|nist_planning|nist_execution|nist_review"
         text mode "primary|fallback|only"
         integer enabled "bool default true"
         text notes "nullable"
@@ -145,10 +146,12 @@ erDiagram
         text provider_account_id FK "nullable -> provider_accounts.id"
         text model_id FK "nullable -> ai_models.id"
         text routing_reason "nullable"
+        text target_scope "nullable (authorized systems; required with sandbox)"
+        text parent_run_id FK "nullable -> runs.id (planner/executor/reviewer chain)"
         integer started_at "ms NOT NULL"
         integer ended_at "ms"
         text error "nullable"
-        text meta_json "nullable"
+        text meta_json "nullable (taskScope, sandbox info, effective config)"
     }
 
     RUN_STATE {
@@ -237,6 +240,9 @@ erDiagram
 - Agent config inheritance: `system_prompt`, `token_budget`, `memory_scope` use the agent value when not null; otherwise inherit the role value.
 - Effective tools: if an agent has no `agent_tools` rows, inherit `role_tools`. If it has `agent_tools` rows, those rows define the effective set (`enabled`, `approval_mode`).
 - `runs` store snapshots (`role_id`, provider account/model, routing reason) for auditability.
+- `runs.target_scope` names the authorized systems. It is required when a run uses a sandbox, and every sandbox allow-list entry must appear inside it.
+- `runs.parent_run_id` links a run to the run that produced it. The chain endpoint walks to the root and returns all descendants, ordered planning → execution → review.
+- `runs.meta_json` records the requested `taskScope`, effective agent config, selected policy id, target/parent scope, and the sandbox image, allow-list, limits, working directory, and VM id.
 - `agent_model_policies` select provider account + model by `task_scope`, `priority`, and `mode`. The selected account and model must belong to the same provider.
 - `usage_events` are the source of truth for token/cost usage. Money values use `*_micro`.
 - Human-in-the-loop: approval decisions are stored in `approval_requests`; execution state is stored in `runs`/`tool_calls`. Use `run_state` for pause/resume.
