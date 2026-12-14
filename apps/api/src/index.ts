@@ -1,6 +1,10 @@
 import { Hono } from "hono";
 import { desc } from "drizzle-orm";
-import { captureEnvKeys, ConfigError, findWorkspace, getHistory, listAgents, loadAccounts, tables, unlockVault } from "@harness/core";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { join } from "node:path";
+import { captureEnvKeys, ConfigConflictError, ConfigError, ConfigInvalidError, getHistory, loadAccounts, tables, unlockVault } from "@harness/core";
+import { closeAll } from "./live";
+import { configRoute, HttpError } from "./routes/config";
 import { runsRoute } from "./routes/runs";
 import { openapi, swaggerHtml } from "./openapi";
 
@@ -15,16 +19,35 @@ try {
 }
 process.env.PI_OFFLINE = "1"; // see apps/cli: Pi's startup network checks do not apply
 
-const token = process.env.MIMI_API_TOKEN;
+// D8: always a token. Without MIMI_API_TOKEN, a new one each start. It leaves
+// the environment too: the agent's bash must not be able to call this API.
+const ownToken = Boolean(process.env.MIMI_API_TOKEN);
+const token = process.env.MIMI_API_TOKEN || randomBytes(24).toString("base64url");
+delete process.env.MIMI_API_TOKEN;
+const expected = Buffer.from(`Bearer ${token}`);
+const authorized = (header: string | undefined) => {
+  const got = Buffer.from(header ?? "");
+  return got.length === expected.length && timingSafeEqual(got, expected);
+};
+
 const app = new Hono();
 
-app.get("/", (c) => c.text("Mimi Harness Running"));
+// The dashboard (apps/web): static files, no data in them. Its scripts come only from here.
+const web = join(import.meta.dir, "../../web");
+const PUBLIC: Record<string, string> = { "/": "index.html", "/app.js": "app.js", "/style.css": "style.css" };
+for (const [route, file] of Object.entries(PUBLIC)) {
+  app.get(route, () => {
+    const res = new Response(Bun.file(join(web, file)));
+    res.headers.set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'");
+    res.headers.set("Cache-Control", "no-store");
+    return res;
+  });
+}
 app.get("/openapi.json", (c) => c.json(openapi));
 app.get("/docs", (c) => c.html(swaggerHtml));
 
-// D8: localhost only, plus a bearer token when MIMI_API_TOKEN is set.
 app.use("*", async (c, next) => {
-  if (token && c.req.path !== "/" && !["/openapi.json", "/docs"].includes(c.req.path) && c.req.header("authorization") !== `Bearer ${token}`) {
+  if (!Object.hasOwn(PUBLIC, c.req.path) && !["/openapi.json", "/docs"].includes(c.req.path) && !authorized(c.req.header("authorization"))) {
     return c.json({ ok: false, error: "unauthorized" }, 401);
   }
   await next();
@@ -35,30 +58,35 @@ app.get("/workspaces", (c) => {
   return c.json({ ok: true, workspaces: rows });
 });
 
-app.get("/agents", (c) => {
-  const ref = c.req.query("workspace");
-  const ws = ref ? findWorkspace(getHistory(), ref) : undefined;
-  if (!ws) return c.json({ ok: false, error: "workspace_not_registered" }, 404);
-  const agents = listAgents(ws.path).map(({ prompt, file, ...a }) => ({ ...a, promptChars: prompt.length }));
-  return c.json({ ok: true, workspace: ws, agents });
-});
-
 app.route("/runs", runsRoute);
+app.route("/", configRoute);
 
 app.onError((err, c) => {
+  if (err instanceof HttpError) return c.json({ ok: false, error: err.message }, err.status);
+  if (err instanceof ConfigConflictError) return c.json({ ok: false, error: err.message, hash: err.hash }, 409);
+  if (err instanceof ConfigInvalidError) return c.json({ ok: false, error: err.message, detail: err.detail }, 422);
   if (err instanceof ConfigError) {
     console.error(err.message); // carries host paths: keep it server-side
-    return c.json({ ok: false, error: "config_invalid" }, 400);
+    return c.json({ ok: false, error: "config_invalid", detail: err.detail }, 400);
   }
   console.error(err);
   return c.json({ ok: false, error: "internal_error" }, 500);
 });
 
+// Live chats and scripts end as cancelled, not running forever.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => void closeAll().finally(() => process.exit(signal === "SIGINT" ? 130 : 143)));
+}
+
 const parsedPort = Number.parseInt(process.env.PORT ?? "7777", 10);
+const hostname = process.env.MIMI_API_HOST ?? "127.0.0.1";
+const port = Number.isFinite(parsedPort) ? parsedPort : 7777;
+const url = `http://${hostname === "0.0.0.0" ? "127.0.0.1" : hostname}:${port}/`;
+console.log(ownToken ? `mimi dashboard: ${url} (token: MIMI_API_TOKEN)` : `mimi dashboard: ${url}#token=${token}`);
 
 export default {
-  hostname: process.env.MIMI_API_HOST ?? "127.0.0.1",
-  port: Number.isFinite(parsedPort) ? parsedPort : 7777,
+  hostname,
+  port,
   fetch: app.fetch,
-  idleTimeout: 255, // POST /runs is synchronous until phase 4
+  idleTimeout: 255, // POST /runs?wait and the event streams (pinged every 15 s)
 };

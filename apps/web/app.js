@@ -1,0 +1,645 @@
+// mimi dashboard: plain modules, no build. Every screen edits the same files
+// as the CLI through the API (D9). Data only ever goes into textContent.
+
+// --- Token: from #token=… once, then kept in this browser ---
+{
+  const m = location.hash.match(/^#token=(.+)$/);
+  if (m) {
+    localStorage.setItem("mimi.token", decodeURIComponent(m[1]));
+    history.replaceState(null, "", "#/chat");
+  }
+}
+
+const main = document.getElementById("main");
+const wsSelect = document.getElementById("workspace");
+let cleanups = [];
+const onLeave = (fn) => cleanups.push(fn);
+
+// --- Helpers ---
+
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (["value", "checked", "disabled", "href", "type", "placeholder", "rows", "selected", "title", "open"].includes(k)) el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+  return el;
+}
+
+class ApiError extends Error {
+  constructor(status, data) {
+    super(data?.detail ? `${data.error}: ${data.detail}` : data?.error ?? `HTTP ${status}`);
+    this.status = status;
+    this.data = data ?? {};
+  }
+}
+
+const authHeader = () => ({ Authorization: `Bearer ${localStorage.getItem("mimi.token") ?? ""}` });
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { ...authHeader(), ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    showLogin();
+    throw new ApiError(401, data);
+  }
+  if (!res.ok) throw new ApiError(res.status, data);
+  return data;
+}
+
+const qs = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v != null && v !== "")).toString();
+const fmtDate = (d) => (d ? new Date(d).toLocaleString() : "");
+const short = (s, n = 120) => (s && s.length > n ? s.slice(0, n) + "…" : s ?? "");
+const statusEl = (s) => h("span", { class: `status-${s}` }, s);
+const workspace = () => wsSelect.value || null;
+
+/** Reads a server-sent event stream with the token in a header (EventSource cannot send one). */
+async function follow(path, onEvent) {
+  const controller = new AbortController();
+  onLeave(() => controller.abort());
+  try {
+    const res = await fetch(path, { headers: authHeader(), signal: controller.signal });
+    if (!res.ok) return;
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const chunk = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        const data = chunk
+          .split("\n")
+          .filter((l) => l.startsWith("data:"))
+          .map((l) => l.slice(5).trimStart())
+          .join("\n");
+        if (data) onEvent(JSON.parse(data));
+      }
+    }
+  } catch (e) {
+    if (e.name !== "AbortError") console.error(e);
+  }
+}
+
+/** A button that asks once more in place, instead of a browser dialog. */
+function confirmButton(label, action, cls = "danger") {
+  let armed = false;
+  const b = h("button", {
+    class: cls,
+    onclick: async () => {
+      if (!armed) {
+        armed = true;
+        b.textContent = `¿Seguro? ${label}`;
+        setTimeout(() => {
+          armed = false;
+          b.textContent = label;
+        }, 4000);
+        return;
+      }
+      await action();
+    },
+  }, label);
+  return b;
+}
+
+// --- File editor: hash locking, validation errors, versions, external changes ---
+
+function fileEditor(ref, { template = "", onSaved, rows } = {}) {
+  let hash = null;
+  let saved = "";
+  const area = h("textarea", { class: "code", spellcheck: "false", rows });
+  const msg = h("div", { class: "muted" });
+  const versions = h("select", { onchange: () => loadVersion() }, h("option", { value: "" }, "Versiones anteriores…"));
+  const dirty = () => area.value !== saved;
+  const say = (text, cls = "muted") => {
+    msg.className = cls;
+    msg.textContent = text;
+  };
+
+  async function load(note) {
+    const r = await api("GET", `/files?${qs(ref)}`);
+    hash = r.hash;
+    saved = r.exists ? r.content : "";
+    area.value = r.exists ? r.content : template;
+    say(note ?? (r.exists ? "" : "El archivo no existe: se creará al guardar."));
+    const v = await api("GET", `/files/versions?${qs(ref)}`);
+    versions.replaceChildren(
+      h("option", { value: "" }, v.versions.length ? "Versiones anteriores…" : "Sin versiones anteriores"),
+      ...v.versions.map((x) => h("option", { value: x.id }, `${x.id.replace(/T(\d\d)-(\d\d)-(\d\d).*/, " $1:$2:$3")} (${x.bytes} B)`)),
+    );
+  }
+
+  async function loadVersion() {
+    if (!versions.value) return;
+    const r = await api("GET", `/files/version?${qs({ ...ref, id: versions.value })}`);
+    area.value = r.content;
+    say("Versión cargada en el editor. Guarda para restaurarla.", "warn");
+  }
+
+  async function save() {
+    try {
+      const r = await api("PUT", "/files", { ...ref, content: area.value, hash });
+      hash = r.hash;
+      saved = area.value;
+      say(`Guardado ${new Date().toLocaleTimeString()}. Vale desde la siguiente sesión.`, "ok");
+      await load(msg.textContent);
+      onSaved?.();
+    } catch (e) {
+      if (e.status === 409) say("El archivo cambió en disco desde que lo abriste. Copia tus cambios y pulsa Recargar.", "error");
+      else say(e.message, "error");
+    }
+  }
+
+  // Edited elsewhere (TUI, editor): reload if there is nothing unsaved here, else warn.
+  async function check() {
+    const r = await api("GET", `/files?${qs(ref)}`).catch(() => null);
+    if (!r || r.hash === hash) return;
+    if (!dirty()) await load("Recargado: el archivo cambió en disco.");
+    else say("El archivo cambió en disco y tienes cambios sin guardar.", "warn");
+  }
+  const timer = setInterval(check, 5000);
+  window.addEventListener("focus", check);
+  onLeave(() => {
+    clearInterval(timer);
+    window.removeEventListener("focus", check);
+  });
+  area.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "s") {
+      e.preventDefault();
+      save();
+    }
+  });
+
+  const el = h("div", {}, area, h("div", { class: "row" }, h("button", { class: "primary", onclick: save }, "Guardar"), h("button", { onclick: () => load() }, "Recargar"), versions, msg));
+  load().catch((e) => say(e.message, "error"));
+  return { el, area, save, load, get hash() { return hash; } };
+}
+
+// --- Screens ---
+
+const AGENT_TEMPLATE = `---
+description: Qué hace este agente
+model: cuenta/modelo
+fallback: []
+---
+Prompt del agente.
+`;
+
+async function chatScreen(runId) {
+  const agents = await api("GET", `/agents?${qs({ workspace: workspace() })}`).catch(() => ({ agents: [] }));
+  const agentSel = h("select", {}, h("option", { value: "" }, "agente por defecto"), ...agents.agents.map((a) => h("option", { value: a.name }, `${a.name}${a.model ? ` · ${a.model}` : ""}`)));
+  const list = h("div", { class: "chat" });
+  const input = h("textarea", { rows: 3, placeholder: "Escribe… (Ctrl+Enter envía)" });
+  const send = h("button", { class: "primary" }, "Enviar");
+  const cancel = h("button", { class: "danger", disabled: true }, "Detener");
+  const info = h("div", { class: "muted" });
+  let streaming = null;
+  let busy = false;
+  const setBusy = (b) => {
+    busy = b;
+    send.disabled = b;
+    cancel.disabled = !b;
+  };
+  const add = (role, text) => {
+    const el = h("div", { class: `msg ${role}` }, text);
+    list.append(el);
+    el.scrollIntoView({ block: "end" });
+    return el;
+  };
+
+  function onEvent(e) {
+    if (e.type === "thinking") {
+      streaming ??= add("assistant streaming", "");
+      if (!streaming.textContent) streaming.textContent = "pensando…";
+    } else if (e.type === "text") {
+      streaming ??= add("assistant streaming", "");
+      streaming.textContent = e.text;
+      streaming.scrollIntoView({ block: "end" });
+    } else if (e.type === "message") {
+      if (e.role === "assistant") {
+        if (streaming) streaming.remove();
+        streaming = null;
+        if (e.text) add("assistant", e.text);
+      } else if (e.role === "user") add("user", e.text);
+      else if (e.role === "toolResult") list.append(h("details", { class: "msg tool" }, h("summary", {}, `resultado de ${e.toolName ?? "herramienta"}`), h("pre", {}, short(e.text, 4000))));
+    } else if (e.type === "tool_start") add("tool", `→ ${e.name} ${short(JSON.stringify(e.args ?? {}), 200)}`);
+    else if (e.type === "status") {
+      setBusy(Boolean(e.busy));
+      info.replaceChildren(statusEl(e.status), e.error ? h("span", { class: "error" }, ` ${e.error}`) : "");
+      if (e.live === false) {
+        info.append(" · sesión cerrada: el historial queda; para seguir, empieza un chat nuevo.");
+        send.disabled = true;
+      }
+    } else if (e.type === "closed") {
+      info.append(" · sesión cerrada.");
+      send.disabled = true;
+    }
+  }
+
+  async function start(confirmLocalOnlyOff = false) {
+    const text = input.value.trim();
+    if (!text) return;
+    try {
+      if (!runId) {
+        const r = await api("POST", "/runs", { workspace: workspace(), agent: agentSel.value || undefined, input: text, confirmLocalOnlyOff });
+        input.value = "";
+        location.hash = `#/chat/${r.runId}`;
+      } else {
+        setBusy(true);
+        await api("POST", `/runs/${runId}/messages`, { input: text });
+        input.value = "";
+      }
+    } catch (e) {
+      setBusy(false);
+      if (e.data.error === "local_only_downgrade") {
+        info.replaceChildren(
+          h("span", { class: "warn" }, "El último run de este workspace era localOnly y este agente no lo es. "),
+          h("button", { onclick: () => start(true) }, "Enviar igualmente a un modelo no local"),
+        );
+      } else info.replaceChildren(h("span", { class: "error" }, e.message, e.data.detail ? ` ${JSON.stringify(e.data.detail)}` : ""));
+    }
+  }
+  send.onclick = () => start();
+  cancel.onclick = () => api("POST", `/runs/${runId}/cancel`).catch((e) => (info.textContent = e.message));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !busy) start();
+  });
+
+  const head = h("div", { class: "row" }, runId ? h("span", { class: "muted mono" }, runId) : agentSel, h("button", { onclick: () => (location.hash = "#/chat") }, "Nuevo chat"), runId ? h("a", { href: `#/runs/${runId}` }, "detalle") : "");
+  main.replaceChildren(h("h2", {}, "Chat"), head, list, input, h("div", { class: "row" }, send, cancel, info));
+
+  if (runId) {
+    const r = await api("GET", `/runs/${runId}`);
+    if (r.run.agent) head.prepend(h("span", { class: "badge" }, r.run.agent), h("span", { class: "badge" }, `${r.run.account}/${r.run.model}`));
+    for (const m of r.messages) {
+      if (m.role === "toolResult") list.append(h("details", { class: "msg tool" }, h("summary", {}, "resultado de herramienta"), h("pre", {}, short(m.content, 4000))));
+      else if (m.content) add(m.role === "user" ? "user" : "assistant", m.content);
+    }
+    follow(`/runs/${runId}/events`, onEvent);
+  }
+  input.focus();
+}
+
+async function runsScreen() {
+  const r = await api("GET", `/runs?${qs({ workspace: workspace() })}`);
+  const rows = r.runs.map((run) =>
+    h(
+      "tr",
+      { class: "link", onclick: () => (location.hash = `#/runs/${run.id}`) },
+      h("td", { class: "muted" }, fmtDate(run.startedAt)),
+      h("td", {}, statusEl(run.status)),
+      h("td", {}, run.agent ?? run.title ?? ""),
+      h("td", { class: "mono" }, run.account ? `${run.account}/${run.model}` : ""),
+      h("td", {}, short(run.input, 100)),
+    ),
+  );
+  main.replaceChildren(
+    h("h2", {}, "Historial"),
+    h("div", { class: "row" }, h("button", { onclick: route }, "Actualizar"), h("span", { class: "muted" }, "Los 50 últimos de este workspace, del CLI y de la API.")),
+    h("table", {}, h("tr", {}, ...["Inicio", "Estado", "Agente", "Modelo", "Entrada"].map((t) => h("th", {}, t))), rows),
+  );
+}
+
+async function runScreen(id) {
+  const r = await api("GET", `/runs/${id}`);
+  const run = r.run;
+  const out = h("pre", {}, run.output ?? "");
+  const fields = [
+    ["Estado", statusEl(run.status)],
+    ["Origen", run.source],
+    ["Agente", run.agent ?? run.title ?? ""],
+    ["Cuenta / modelo", run.account ? `${run.account}/${run.model}` : ""],
+    ["Enrutado", run.routingReason ?? ""],
+    ["localOnly", run.localOnly ? "sí" : "no"],
+    ["Inicio", fmtDate(run.startedAt)],
+    ["Fin", fmtDate(run.endedAt)],
+    ["Padre", run.parentRunId ? h("a", { href: `#/runs/${run.parentRunId}` }, run.parentRunId) : ""],
+    ["Alcance", run.targetScope ?? ""],
+    ["Error", run.error ? h("span", { class: "error" }, run.error) : ""],
+  ].filter(([, v]) => v !== "");
+  const usage = r.usageEvents.reduce((a, u) => ({ input: a.input + u.inputTokens, output: a.output + u.outputTokens, cost: a.cost + (u.costUsd ?? 0) }), { input: 0, output: 0, cost: 0 });
+  const actions = h("div", { class: "row" });
+  if (r.live?.kind === "chat") actions.append(h("a", { href: `#/chat/${id}` }, "Abrir en el chat"));
+  if (r.live?.busy) actions.append(h("button", { class: "danger", onclick: () => api("POST", `/runs/${id}/cancel`).then(() => setTimeout(route, 300)) }, "Cancelar"));
+
+  main.replaceChildren(
+    h("h2", {}, run.title ?? `Run ${run.id}`),
+    actions,
+    h("table", { class: "panel" }, fields.map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", {}, v)))),
+    h("h3", {}, "Entrada"),
+    h("pre", { class: "panel" }, run.input ?? ""),
+    h("h3", {}, run.title?.startsWith("skill:") ? "Salida" : "Última respuesta"),
+    h("div", { class: "panel" }, out),
+    r.messages.length ? [h("h3", {}, `Mensajes (${r.messages.length})`), r.messages.map((m) => h("details", { class: "panel" }, h("summary", {}, `${m.seq}. ${m.role}  ${short(m.content, 80)}`), h("pre", {}, m.content ?? "")))] : "",
+    r.toolCalls.length
+      ? [
+          h("h3", {}, `Herramientas (${r.toolCalls.length})`),
+          h("table", {}, h("tr", {}, ...["Herramienta", "Estado", "ms", "Argumentos"].map((t) => h("th", {}, t))), r.toolCalls.map((t) => h("tr", {}, h("td", { class: "mono" }, t.toolName), h("td", {}, t.status), h("td", {}, t.durationMs ?? ""), h("td", {}, h("details", {}, h("summary", {}, short(t.argsJson, 60)), h("pre", {}, t.argsJson ?? "")))))),
+        ]
+      : "",
+    r.usageEvents.length ? [h("h3", {}, "Uso"), h("div", { class: "panel mono" }, `${usage.input} tokens de entrada · ${usage.output} de salida · $${usage.cost.toFixed(4)}`)] : "",
+  );
+
+  // A skill still running: its output arrives live.
+  if (r.live?.kind === "skill") {
+    follow(`/runs/${id}/events`, (e) => {
+      if (e.type === "status" && e.log != null) out.textContent = e.log;
+      if (e.type === "output") out.textContent += e.text;
+      if (e.type === "status" && !e.busy) setTimeout(route, 300);
+    });
+  }
+}
+
+async function agentsScreen(scope, name) {
+  const r = await api("GET", `/agents?${qs({ workspace: workspace() })}`);
+  const newName = h("input", { placeholder: "nombre", size: 14 });
+  const newScope = h("select", {}, h("option", { value: "workspace" }, "este workspace"), h("option", { value: "global" }, "global (~/.mimi)"));
+  const side = h(
+    "div",
+    {},
+    h("ul", { class: "list" }, r.agents.map((a) => h("li", {}, h("a", { href: `#/agents/${a.scope}/${a.name}`, class: a.name === name && a.scope === scope ? "active" : "" }, a.name, " ", h("span", { class: "badge" }, a.scope === "global" ? "global" : "ws"))))),
+    h("h3", {}, "Nuevo"),
+    h("div", { class: "row" }, newName, newScope, h("button", { onclick: () => newName.value && (location.hash = `#/agents/${newScope.value}/${newName.value}`) }, "Crear")),
+    h("p", { class: "muted" }, "Uno del workspace sustituye entero al global del mismo nombre."),
+  );
+  if (!name) {
+    main.replaceChildren(h("h2", {}, "Agentes"), h("div", { class: "cols" }, side, h("p", { class: "muted" }, "Elige un agente.")));
+    return;
+  }
+  const ref = { kind: "agent", scope, name, workspace: workspace() };
+  const preview = h("div", { class: "panel" });
+  const showPreview = async () => {
+    try {
+      const p = await api("GET", `/agents/${name}/preview?${qs({ workspace: workspace() })}`);
+      preview.replaceChildren(
+        h("div", { class: "mono" }, `modelo: ${p.model ?? "—"}   fallback: ${p.fallback.join(", ") || "—"}   localOnly: ${p.localOnly ? "sí" : "no"}`),
+        h("div", { class: "mono" }, `middlewares: ${p.middlewares ? JSON.stringify(p.middlewares) : "los del workspace o los de por defecto"}`),
+        h("h3", {}, "Lo que mimi añade al prompt de sistema de Pi"),
+        h("pre", {}, p.appended),
+        p.scope !== scope ? h("p", { class: "warn" }, `En este workspace se usa el agente ${p.scope === "global" ? "global" : "del workspace"} con este nombre.`) : "",
+      );
+    } catch (e) {
+      preview.replaceChildren(h("span", { class: "muted" }, e.status === 404 ? "Guárdalo para ver la vista previa." : e.message));
+    }
+  };
+  const editor = fileEditor(ref, { template: AGENT_TEMPLATE, onSaved: showPreview });
+  const del = confirmButton("Borrar", async () => {
+    await api("DELETE", "/files", { ...ref, hash: editor.hash });
+    location.hash = "#/agents";
+  });
+  main.replaceChildren(
+    h("h2", {}, `Agente ${name} `, h("span", { class: "badge" }, scope === "global" ? "~/.mimi/agents" : ".mimi/agents")),
+    h("div", { class: "cols" }, side, h("div", {}, editor.el, h("div", { class: "row" }, del), h("h3", {}, "Vista previa"), preview)),
+  );
+  showPreview();
+}
+
+const WS_TABS = {
+  config: { label: ".mimi/config.json", kind: "workspace-config", template: '{\n  "agent": "default"\n}\n', help: "Agente por defecto, localOnly, reasignación de cuentas por proveedor y middlewares." },
+  "agents-md": { label: "AGENTS.md", kind: "agents-md", help: "Instrucciones del proyecto. Las escribes tú; Pi las carga en cada sesión." },
+  notes: { label: ".mimi/notes.md", kind: "notes", help: "Lo que anota el agente. Selecciona un trozo y promuévelo a AGENTS.md." },
+  mcp: { label: ".pi/mcp.json", kind: "mcp", template: '{\n  "mcpServers": {}\n}\n', help: 'Servidores MCP del proyecto. Sin "exposure", mimi los usa en "deferred" (el modelo los busca con tool_search).' },
+};
+
+async function workspaceScreen(tab = "config") {
+  const t = WS_TABS[tab] ?? WS_TABS.config;
+  const editor = fileEditor({ kind: t.kind, workspace: workspace() }, { template: t.template ?? "" });
+  const extra = h("div", { class: "row" });
+  if (t.kind === "notes") {
+    const msg = h("span", { class: "muted" });
+    extra.append(
+      h(
+        "button",
+        {
+          onclick: async () => {
+            const a = editor.area;
+            const sel = a.value.slice(a.selectionStart, a.selectionEnd);
+            if (!sel.trim()) return (msg.textContent = "Selecciona primero el texto que quieres promover.");
+            try {
+              const target = await api("GET", `/files?${qs({ kind: "agents-md", workspace: workspace() })}`);
+              const joined = target.content.replace(/\n*$/, "") + (target.content ? "\n\n" : "") + sel.trim() + "\n";
+              await api("PUT", "/files", { kind: "agents-md", workspace: workspace(), content: joined, hash: target.hash });
+              a.value = a.value.slice(0, a.selectionStart) + a.value.slice(a.selectionEnd);
+              await editor.save();
+              msg.textContent = "Añadido a AGENTS.md y quitado de las notas.";
+            } catch (e) {
+              msg.textContent = e.message;
+            }
+          },
+        },
+        "Promover selección a AGENTS.md",
+      ),
+      msg,
+    );
+  }
+  main.replaceChildren(
+    h("h2", {}, "Workspace"),
+    h("div", { class: "tabs" }, Object.entries(WS_TABS).map(([k, v]) => h("a", { href: `#/workspace/${k}`, class: k === tab ? "active" : "" }, v.label))),
+    h("p", { class: "muted" }, t.help),
+    editor.el,
+    extra,
+  );
+}
+
+async function skillsScreen(scope, folder) {
+  if (folder) {
+    const editor = fileEditor({ kind: "skill", scope, name: folder, workspace: workspace() });
+    main.replaceChildren(h("h2", {}, `Skill ${folder} `, h("span", { class: "badge" }, scope === "global" ? "~/.mimi/steps" : ".pi/skills")), h("p", {}, h("a", { href: "#/skills" }, "← skills")), editor.el);
+    return;
+  }
+  const r = await api("GET", `/skills?${qs({ workspace: workspace() })}`);
+  const rows = r.skills.map((s) => {
+    const args = h("input", { placeholder: "argumentos", size: 18 });
+    const msg = h("span", { class: "error" });
+    const run = async () => {
+      try {
+        const x = await api("POST", `/skills/${s.name}/run`, { workspace: workspace(), args: args.value.trim() ? args.value.trim().split(/\s+/) : [] });
+        location.hash = `#/runs/${x.runId}`;
+      } catch (e) {
+        msg.textContent = e.message;
+      }
+    };
+    return h(
+      "tr",
+      {},
+      h("td", {}, h("a", { href: `#/skills/${s.scope === "steps" ? "global" : "workspace"}/${s.folder}` }, s.name)),
+      h("td", {}, h("span", { class: "badge" }, s.scope === "steps" ? "~/.mimi/steps" : ".pi/skills")),
+      h("td", {}, s.description),
+      h("td", {}, s.run ? h("div", { class: "row" }, args, h("button", { onclick: run }, "Ejecutar"), msg) : h("span", { class: "muted" }, "sin script")),
+    );
+  });
+  const proposals = r.proposals.map((p) => {
+    const act = (action) => api("POST", `/proposals/${p.folder}/${action}`, { workspace: workspace() }).then(route, (e) => alertRow.replaceChildren(h("span", { class: "error" }, e.message)));
+    const alertRow = h("span");
+    return h("tr", {}, h("td", {}, p.name), h("td", {}, p.description), h("td", { class: "mono" }, p.run ?? ""), h("td", {}, h("div", { class: "row" }, h("button", { class: "primary", onclick: () => act("approve") }, "Aprobar"), confirmButton("Rechazar", () => act("reject")), alertRow)));
+  });
+  main.replaceChildren(
+    h("h2", {}, "Skills"),
+    h("p", { class: "muted" }, "Un script se ejecuta sin modelo (0 tokens) y queda en el historial, igual que mimi run."),
+    rows.length ? h("table", {}, h("tr", {}, ...["Nombre", "Dónde", "Descripción", "Ejecutar"].map((t) => h("th", {}, t))), rows) : h("p", { class: "muted" }, "No hay skills en .pi/skills ni en ~/.mimi/steps."),
+    h("h3", {}, "Propuestas del agente"),
+    proposals.length ? h("table", {}, h("tr", {}, ...["Nombre", "Descripción", "Script", ""].map((t) => h("th", {}, t))), proposals) : h("p", { class: "muted" }, "Ninguna pendiente."),
+  );
+}
+
+async function accountsScreen() {
+  const table = h("div");
+  const loadTable = async () => {
+    try {
+      const r = await api("GET", "/accounts");
+      const toggle = async (a) => {
+        const f = await api("GET", `/files?${qs({ kind: "accounts" })}`);
+        const data = JSON.parse(f.content);
+        if (a.paused) delete data[a.name].paused;
+        else data[a.name].paused = true;
+        await api("PUT", "/files", { kind: "accounts", content: JSON.stringify(data, null, 2) + "\n", hash: f.hash });
+        await editor.load();
+        await loadTable();
+      };
+      table.replaceChildren(
+        h(
+          "table",
+          {},
+          h("tr", {}, ...["Cuenta", "Proveedor", "Credencial", "Endpoint", "Estado", ""].map((t) => h("th", {}, t))),
+          r.accounts.map((a) =>
+            h(
+              "tr",
+              {},
+              h("td", {}, a.name),
+              h("td", {}, a.provider),
+              h("td", { class: "mono" }, a.auth),
+              h("td", { class: "mono" }, a.baseUrl ?? "catálogo de Pi", a.local ? h("span", { class: "badge" }, "local") : ""),
+              h("td", {}, a.paused ? h("span", { class: "warn" }, "en pausa") : a.problem ? h("span", { class: "error" }, a.problem) : h("span", { class: "ok" }, "lista")),
+              h("td", {}, h("button", { onclick: () => toggle(a) }, a.paused ? "Reanudar" : "Pausar")),
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      table.replaceChildren(h("p", { class: "error" }, e.message));
+    }
+  };
+  const editor = fileEditor({ kind: "accounts" }, { template: "{\n}\n", onSaved: loadTable });
+  main.replaceChildren(
+    h("h2", {}, "Cuentas"),
+    table,
+    h("h3", {}, "~/.mimi/accounts.json"),
+    h("p", { class: "muted" }, 'Sin secretos: "auth" es secret:<nombre>, env:<VARIABLE>, pi-login o none. Los modelos de un agente se escriben cuenta/modelo.'),
+    editor.el,
+  );
+  loadTable();
+}
+
+async function secretsScreen() {
+  const r = await api("GET", "/secrets");
+  if (!r.initialized) {
+    main.replaceChildren(h("h2", {}, "Secretos"), h("p", {}, "Todavía no hay identidad. Créala en una terminal con ", h("code", {}, "mimi secret init"), " (pide una frase de paso)."));
+    return;
+  }
+  const name = h("input", { placeholder: "nombre" });
+  const value = h("input", { type: "password", placeholder: "valor", autocomplete: "off", size: 40 });
+  const msg = h("span");
+  const save = async () => {
+    try {
+      await api("PUT", `/secrets/${name.value.trim()}`, { value: value.value });
+      value.value = "";
+      msg.className = "ok";
+      msg.textContent = `Guardado ${name.value.trim()}.`;
+      setTimeout(route, 800);
+    } catch (e) {
+      msg.className = "error";
+      msg.textContent = e.message;
+    }
+  };
+  main.replaceChildren(
+    h("h2", {}, "Secretos"),
+    h("p", { class: "muted" }, "Cifrados con age post-cuántico en ~/.mimi/secrets/. Se pueden escribir, rotar y quitar; nunca leer."),
+    h(
+      "table",
+      {},
+      h("tr", {}, h("th", {}, "Nombre"), h("th", {}, "")),
+      r.names.map((n) =>
+        h(
+          "tr",
+          {},
+          h("td", { class: "mono" }, n),
+          h(
+            "td",
+            {},
+            h("div", { class: "row" }, h("button", { onclick: () => ((name.value = n), value.focus()) }, "Rotar"), confirmButton("Quitar", () => api("DELETE", `/secrets/${n}`).then(route))),
+          ),
+        ),
+      ),
+    ),
+    h("h3", {}, "Escribir o rotar"),
+    h("div", { class: "row" }, name, value, h("button", { class: "primary", onclick: save }, "Guardar"), msg),
+  );
+}
+
+// --- Shell: token, workspaces, router ---
+
+function showLogin() {
+  const input = h("input", { type: "password", placeholder: "token", size: 40 });
+  main.replaceChildren(
+    h("h2", {}, "Token"),
+    h("p", {}, "Abre el enlace que imprime la API al arrancar (", h("code", {}, "…/#token=…"), "), o pega aquí el token."),
+    h("div", { class: "row" }, input, h("button", { class: "primary", onclick: () => (localStorage.setItem("mimi.token", input.value.trim()), start()) }, "Entrar")),
+  );
+}
+
+async function loadWorkspaces() {
+  const r = await api("GET", "/workspaces");
+  const saved = localStorage.getItem("mimi.workspace");
+  wsSelect.replaceChildren(...r.workspaces.map((w) => h("option", { value: w.id, title: w.path, selected: w.id === saved }, w.name)));
+  return r.workspaces.length;
+}
+wsSelect.addEventListener("change", () => {
+  localStorage.setItem("mimi.workspace", wsSelect.value);
+  route();
+});
+
+const NEEDS_WORKSPACE = new Set(["chat", "runs", "agents", "workspace", "skills"]);
+
+async function route() {
+  for (const fn of cleanups.splice(0)) fn();
+  const [screen = "chat", a, b] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  for (const link of document.querySelectorAll("nav a")) link.classList.toggle("active", link.getAttribute("href").split("/")[1] === screen);
+  if (NEEDS_WORKSPACE.has(screen) && !workspace()) {
+    main.replaceChildren(h("h2", {}, "Sin workspaces"), h("p", {}, "Abre ", h("code", {}, "mimi"), " una vez en una carpeta para registrarla, y recarga."));
+    return;
+  }
+  try {
+    if (screen === "chat") await chatScreen(a);
+    else if (screen === "runs") await (a ? runScreen(a) : runsScreen());
+    else if (screen === "agents") await agentsScreen(a, b);
+    else if (screen === "workspace") await workspaceScreen(a);
+    else if (screen === "skills") await skillsScreen(a, b);
+    else if (screen === "accounts") await accountsScreen();
+    else if (screen === "secrets") await secretsScreen();
+    else location.hash = "#/chat";
+  } catch (e) {
+    if (e.status !== 401) main.replaceChildren(h("p", { class: "error" }, e.message));
+  }
+}
+
+async function start() {
+  try {
+    await loadWorkspaces();
+  } catch {
+    return; // 401: showLogin is on screen
+  }
+  window.onhashchange = route;
+  route();
+}
+
+start();

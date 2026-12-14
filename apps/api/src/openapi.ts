@@ -27,20 +27,29 @@ const workspaceQuery = (required: boolean) => ({
   description: "Workspace id or absolute path (registered the first time `mimi` opens there)",
 });
 
+const fileParams = [
+  { name: "kind", in: "query", required: true, schema: { type: "string", enum: ["accounts", "agent", "workspace-config", "agents-md", "notes", "mcp", "skill"] } },
+  workspaceQuery(false),
+  { name: "scope", in: "query", schema: { type: "string", enum: ["workspace", "global"] }, description: "Agents and skills" },
+  { name: "name", in: "query", schema: { type: "string" }, description: "Agent name or skill folder" },
+];
+
 export const openapi = {
   openapi: "3.1.0",
   info: {
     title: "Mimi Harness API",
-    version: "0.2.0",
-    description: "Workspaces, file-based agents and auditable runs. Listens on 127.0.0.1; with MIMI_API_TOKEN set, send `Authorization: Bearer <token>`. See docs/api.md.",
+    version: "0.3.0",
+    description:
+      "Workspaces, file-based agents, auditable runs and the dashboard's configuration. Listens on 127.0.0.1 and always needs `Authorization: Bearer <token>`: MIMI_API_TOKEN, or the one printed at startup. See docs/api.md.",
   },
   components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } } },
-  security: [{ bearer: [] }, {}],
+  security: [{ bearer: [] }],
   paths: {
     "/": {
       get: {
-        summary: "Health check",
-        responses: { 200: { description: "Mimi Harness Running", content: { "text/plain": { schema: { type: "string" } } } } },
+        summary: "The dashboard (apps/web); no token needed for its static files",
+        security: [],
+        responses: { 200: { description: "HTML", content: { "text/html": { schema: { type: "string" } } } } },
       },
     },
     "/workspaces": {
@@ -62,7 +71,7 @@ export const openapi = {
         responses: { 200: ok("Runs"), 404: error("Unknown workspace", ["workspace_not_registered"]) },
       },
       post: {
-        summary: "Run an agent once in a workspace (synchronous)",
+        summary: "Start a chat run: 202 with runId right away (follow /runs/{id}/events), or 201 at the end with wait=true",
         tags: ["runs"],
         requestBody: {
           required: true,
@@ -79,6 +88,7 @@ export const openapi = {
                   parentRunId: { type: "string", description: "Chains the run: same workspace; scope and allowHosts can only narrow" },
                   targetScope: { oneOf: [{ type: "string" }, { type: "array", items: { type: "string" } }], description: "Inherited from the parent when omitted" },
                   confirmLocalOnlyOff: { type: "boolean", description: "Needed after a localOnly run once localOnly is off" },
+                  wait: { type: "boolean", description: "Answer when the turn ends and close the session (scripts, chains)" },
                   sandbox: {
                     type: "object",
                     description: "Matchlock microVM (authorized lab only); requires targetScope",
@@ -99,7 +109,8 @@ export const openapi = {
           },
         },
         responses: {
-          201: ok("Run finished"),
+          202: ok("Started: { runId }"),
+          201: ok("Run finished (wait=true)"),
           400: error("Invalid request", ["input_required", "workspace_required", "parent_workspace_mismatch", "target_scope_required", "sandbox_invalid", "config_invalid"]),
           404: error("Not found", ["workspace_not_registered", "parent_run_not_found", "agent_not_found"]),
           409: error("Cannot route", ["no_model_available", "no_local_model_available", "agent_without_model", "local_only_downgrade", "vault_locked"]),
@@ -110,8 +121,64 @@ export const openapi = {
     "/runs/{id}": {
       get: { summary: "Run with messages, tool calls and usage", tags: ["runs"], parameters: [runId], responses: { 200: ok("Run"), 404: error("Not found", ["run_not_found"]) } },
     },
+    "/runs/{id}/messages": {
+      post: {
+        summary: "Another message in a live chat",
+        tags: ["runs"],
+        parameters: [runId],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["input"], properties: { input: { type: "string" } } } } } },
+        responses: { 202: ok("Sent"), 404: error("Session closed", ["run_not_live"]), 409: error("A turn is running", ["run_busy"]) },
+      },
+    },
+    "/runs/{id}/cancel": {
+      post: { summary: "Stop the current turn (chat) or the script (skill)", tags: ["runs"], parameters: [runId], responses: { 200: ok("Cancelled"), 404: error("Not live", ["run_not_live"]) } },
+    },
+    "/runs/{id}/live": {
+      delete: { summary: "Close a live chat now (otherwise after MIMI_CHAT_IDLE_MS, 30 min)", tags: ["runs"], parameters: [runId], responses: { 200: ok("Closed"), 404: error("Not live", ["run_not_live"]) } },
+    },
+    "/runs/{id}/events": {
+      get: {
+        summary: "Server-sent events: status, thinking, text, message, tool_start, tool_end, output, closed",
+        tags: ["runs"],
+        parameters: [runId],
+        responses: { 200: { description: "text/event-stream; one status event when the run is not live", content: { "text/event-stream": { schema: { type: "string" } } } } },
+      },
+    },
     "/runs/{id}/chain": {
       get: { summary: "Root and descendants of a run's chain, oldest first", tags: ["runs"], parameters: [runId], responses: { 200: ok("Chain"), 404: error("Not found", ["run_not_found"]) } },
+    },
+    "/files": {
+      get: {
+        summary: "Read a configuration file with its hash",
+        tags: ["config"],
+        parameters: fileParams,
+        responses: { 200: ok("{ exists, content, hash }") },
+      },
+      put: {
+        summary: "Validate and write; `hash` is the one read (null: create). The previous content becomes a version",
+        tags: ["config"],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["kind", "content", "hash"], properties: { kind: { type: "string" }, workspace: { type: "string" }, scope: { type: "string" }, name: { type: "string" }, content: { type: "string" }, hash: { type: ["string", "null"] } } } } } },
+        responses: { 200: ok("{ hash }"), 409: error("Changed since read", ["config_conflict"]), 422: error("Fails the file's schema; see detail", ["config_invalid"]) },
+      },
+      delete: { summary: "Delete an agent (kept as a version)", tags: ["config"], responses: { 200: ok("Deleted"), 409: error("Changed since read", ["config_conflict"]) } },
+    },
+    "/files/versions": { get: { summary: "Previous versions of a file, newest first", tags: ["config"], parameters: fileParams, responses: { 200: ok("Versions") } } },
+    "/files/version": { get: { summary: "Content of one version (save it to restore it)", tags: ["config"], parameters: [...fileParams, { name: "id", in: "query", required: true, schema: { type: "string" } }], responses: { 200: ok("{ content }") } } },
+    "/agents/{name}/preview": {
+      get: { summary: "Model, fallback, localOnly and the text mimi appends to Pi's system prompt", tags: ["config"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }, workspaceQuery(true)], responses: { 200: ok("Preview") } },
+    },
+    "/accounts": { get: { summary: "Accounts with their credential state (never a key)", tags: ["config"], responses: { 200: ok("Accounts") } } },
+    "/secrets": { get: { summary: "Secret names; values are never returned", tags: ["config"], responses: { 200: ok("{ initialized, names }") } } },
+    "/secrets/{name}": {
+      put: { summary: "Write or rotate a secret", tags: ["config"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { value: { type: "string" } } } } } }, responses: { 200: ok("Saved"), 409: error("Run `mimi secret init` first", ["identity_missing"]) } },
+      delete: { summary: "Remove a secret", tags: ["config"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }], responses: { 200: ok("Removed") } },
+    },
+    "/skills": { get: { summary: "Skills (.pi/skills, ~/.mimi/steps) and the agent's pending proposals", tags: ["skills"], parameters: [workspaceQuery(true)], responses: { 200: ok("Skills") } } },
+    "/skills/{name}/run": {
+      post: { summary: "Run a skill's script with no model; 202 with runId, output through /runs/{id}/events", tags: ["skills"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { workspace: { type: "string" }, args: { type: "array", items: { type: "string" } } } } } } }, responses: { 202: ok("Started") } },
+    },
+    "/proposals/{name}/{action}": {
+      post: { summary: "Approve (move to .pi/skills) or reject a proposal", tags: ["skills"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }, { name: "action", in: "path", required: true, schema: { type: "string", enum: ["approve", "reject"] } }], responses: { 200: ok("Done") } },
     },
   },
 };

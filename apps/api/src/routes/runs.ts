@@ -1,6 +1,8 @@
 import { Hono } from "hono";
 import { asc, desc, eq } from "drizzle-orm";
 import { findWorkspace, getHistory, openSession, SessionError, tables, type OpenSession } from "@harness/core";
+import { streamSSE } from "hono/streaming";
+import { getLive, startChat } from "../live";
 import { assertAllowHostsWithinScope, assertScopeWithin, normalizeAllowHosts, type SandboxConfig } from "@harness/sandbox";
 
 type RunBody = {
@@ -14,6 +16,8 @@ type RunBody = {
   /** Required to run without localOnly after a localOnly run of the same workspace. */
   confirmLocalOnlyOff?: boolean;
   sandbox?: Record<string, unknown> | null;
+  /** Answer when the first turn ends (scripts, chains) instead of 202 right away. */
+  wait?: boolean;
 };
 
 const SESSION_ERRORS: Record<string, 400 | 404 | 409> = {
@@ -84,9 +88,11 @@ runsRoute.get("/:id", (c) => {
   const id = c.req.param("id");
   const run = db.select().from(tables.runs).where(eq(tables.runs.id, id)).get();
   if (!run) return c.json({ ok: false, error: "run_not_found" }, 404);
+  const liveRun = getLive(id);
   return c.json({
     ok: true,
     run,
+    live: liveRun ? { kind: liveRun.kind, busy: liveRun.busy } : null,
     messages: db.select().from(tables.messages).where(eq(tables.messages.runId, id)).orderBy(asc(tables.messages.seq)).all(),
     toolCalls: db.select().from(tables.toolCalls).where(eq(tables.toolCalls.runId, id)).orderBy(asc(tables.toolCalls.startedAt)).all(),
     usageEvents: db.select().from(tables.usageEvents).where(eq(tables.usageEvents.runId, id)).orderBy(asc(tables.usageEvents.measuredAt)).all(),
@@ -161,15 +167,67 @@ runsRoute.post("/", async (c) => {
     throw error;
   }
 
-  try {
-    await s.runtime.session.prompt(input);
-    const last = s.runtime.session.messages.at(-1) as { role?: string; stopReason?: string; errorMessage?: string } | undefined;
-    const failed = last?.role === "assistant" && last.stopReason === "error";
-    await s.close(failed ? "failed" : "done", failed ? last?.errorMessage : undefined);
-    const run = db.select().from(tables.runs).where(eq(tables.runs.id, s.runId())).get();
-    return c.json({ ok: !failed, run, routingReason: s.routingReason }, failed ? 502 : 201);
-  } catch (error) {
-    await s.close("failed", error instanceof Error ? error.message : String(error));
-    return c.json({ ok: false, error: "run_failed", runId: s.runId() }, 500);
-  }
+  const chat = startChat(s);
+  const turn = chat.send(input);
+  if (!body.wait) return c.json({ ok: true, runId: chat.id, routingReason: s.routingReason }, 202);
+  await turn;
+  await chat.close(); // one-shot: no session (or sandbox) left behind
+  const run = db.select().from(tables.runs).where(eq(tables.runs.id, chat.id)).get();
+  return c.json({ ok: chat.status === "done", run, routingReason: s.routingReason }, chat.status === "done" ? 201 : 502);
+});
+
+/** Another message in a live chat. */
+runsRoute.post("/:id/messages", async (c) => {
+  const run = getLive(c.req.param("id"));
+  if (!run || run.kind !== "chat") return c.json({ ok: false, error: "run_not_live" }, 404);
+  if (run.busy) return c.json({ ok: false, error: "run_busy" }, 409);
+  const body = (await c.req.json().catch(() => ({}))) as { input?: string };
+  const input = typeof body.input === "string" ? body.input.trim() : "";
+  if (!input) return c.json({ ok: false, error: "input_required" }, 400);
+  if (input.length > 20000) return c.json({ ok: false, error: "input_too_large" }, 413);
+  void (run as ReturnType<typeof startChat>).send(input);
+  return c.json({ ok: true, runId: run.id }, 202);
+});
+
+/** Stops the current turn (chat) or the script (skill). A chat stays open for more messages. */
+runsRoute.post("/:id/cancel", (c) => {
+  const run = getLive(c.req.param("id"));
+  if (!run) return c.json({ ok: false, error: "run_not_live" }, 404);
+  run.cancel();
+  return c.json({ ok: true, runId: run.id });
+});
+
+/** Closes a live chat now instead of after the idle timeout. */
+runsRoute.delete("/:id/live", async (c) => {
+  const run = getLive(c.req.param("id"));
+  if (!run) return c.json({ ok: false, error: "run_not_live" }, 404);
+  await run.close();
+  return c.json({ ok: true, runId: run.id });
+});
+
+/**
+ * Server-sent events of a live run: status, text (the assistant's text so far),
+ * message, tool_start, tool_end, output (skills) and closed. Not live: one status event.
+ */
+runsRoute.get("/:id/events", (c) => {
+  const id = c.req.param("id");
+  const run = getLive(id);
+  const stored = getHistory().select().from(tables.runs).where(eq(tables.runs.id, id)).get();
+  if (!stored) return c.json({ ok: false, error: "run_not_found" }, 404);
+  return streamSSE(c, async (stream) => {
+    const send = (e: object) => stream.writeSSE({ data: JSON.stringify(e) });
+    if (!run) {
+      await send({ type: "status", status: stored.status, busy: false, live: false });
+      return;
+    }
+    await send({ type: "status", status: run.status, busy: run.busy, live: true, error: run.error ?? null, log: run.log });
+    const listener = (e: object) => void send(e).catch(() => undefined);
+    run.listeners.add(listener);
+    stream.onAbort(() => void run.listeners.delete(listener));
+    while (!stream.aborted && getLive(id) === run) {
+      await stream.sleep(15000);
+      await stream.writeSSE({ event: "ping", data: "" }).catch(() => undefined);
+    }
+    run.listeners.delete(listener);
+  });
 });
