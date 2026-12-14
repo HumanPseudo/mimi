@@ -135,15 +135,23 @@ function ipv4InCidr(host: string, cidr: string): boolean {
   return (hostInt & mask) === (networkInt & mask);
 }
 
+/**
+ * Every allow-listed host must be declared in targetScope as a whole token
+ * (exact host, IP or identical wildcard), an IP inside a declared CIDR, or an
+ * `a.b.c.*` pattern whose whole /24 lies inside a declared CIDR. Substrings do
+ * not count: scope "192.168.56.10" does not authorize "192.168.56.1".
+ */
 export function assertAllowHostsWithinScope(allowHosts: string[], targetScope: string): void {
-  const scope = targetScope.toLowerCase();
-  const cidrs = scope.match(/(?:\d{1,3}\.){3}\d{1,3}\/\d{1,2}/g) ?? [];
+  const tokens = targetScope.toLowerCase().split(/[\s,;()]+/).filter(Boolean);
+  const cidrs = tokens.filter((t) => /^(?:\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(t));
 
   for (const host of allowHosts) {
-    const probe = host.replace(/\*/g, "");
-    const namedInScope = probe.length > 0 && scope.includes(probe);
-    const exactIpInCidr = !host.includes("*") && cidrs.some((cidr) => ipv4InCidr(host, cidr));
-    if (!namedInScope && !exactIpInCidr) {
+    const declared = tokens.includes(host);
+    const ipInCidr = !host.includes("*") && cidrs.some((cidr) => ipv4InCidr(host, cidr));
+    const subnet = /^((?:\d{1,3}\.){3})\*$/.exec(host);
+    const subnetInCidr =
+      subnet !== null && cidrs.some((cidr) => Number(cidr.split("/")[1]) <= 24 && ipv4InCidr(`${subnet[1]}0`, cidr));
+    if (!declared && !ipInCidr && !subnetInCidr) {
       throw new Error(`sandbox_allow_host_out_of_scope:${host}`);
     }
   }
