@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { AccountsFile } from "@harness/shared";
 import { buildModelsJson, isLocalAccount, loadAccounts, takeEnvKeys } from "./accounts";
 import { listAgents, loadAgent } from "./agents";
-import { pickRoute } from "./routing";
+import { Cooldown, pickRoute } from "./routing";
 import { initIdentity, listSecrets, setSecret, Vault } from "./secrets";
 
 const home = mkdtempSync(join(tmpdir(), "mimi-home-"));
@@ -46,6 +46,18 @@ describe("routing", () => {
   test("workspace remaps a provider to another account", () => {
     const r = pickRoute({ chain, accounts, workspace: { accounts: { nvidia: "nvidia-u" } }, localOnly: false, credential: ok });
     expect(r.ok && r.route.account).toBe("nvidia-u");
+  });
+
+  test("an account that failed mid-run steps aside until its cooldown ends", () => {
+    let t = 0;
+    const cooldown = new Cooldown(1000, () => t);
+    const pick = () => pickRoute({ chain, accounts, localOnly: false, credential: (n) => cooldown.why(n) });
+    cooldown.set("nvidia-personal", "429 Too Many Requests");
+    const r = pick();
+    expect(r.ok && r.route.account).toBe("ollama");
+    expect(r.skipped).toEqual([{ ref: chain[0], why: "429 Too Many Requests" }]);
+    t = 1000;
+    expect(pick().ok && (pick() as { route: { account: string } }).route.account).toBe("nvidia-personal");
   });
 
   test("remap cannot jump to another provider", () => {

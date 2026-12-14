@@ -36,6 +36,7 @@
       "name": "@harness/core",
       "version": "0.0.0",
       "dependencies": {
+        "@earendil-works/pi-ai": "1.10.0",
         "@earendil-works/pi-coding-agent": "1.10.0",
         "@harness/sandbox": "workspace:*",
         "@harness/shared": "workspace:*",

@@ -34,7 +34,8 @@ import { citation, hasRag, searchWorkspace, type EmbedAccess } from "./rag";
 import { Type } from "typebox";
 import { mimiHome } from "./files";
 import { finishRun, lastRunWasLocalOnly, logSecretAccess, openHistory, recordSession, registerWorkspace, startRun, type History } from "./history";
-import { pickRoute, type Route } from "./routing";
+import { Cooldown, pickRoute, shortError, type Route } from "./routing";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { accountOverLimit, workspaceOverBudget } from "./usage";
 import { eq } from "drizzle-orm";
 import { tables } from "./history";
@@ -121,18 +122,25 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
   const modelRuntime = await createModelRuntime(accounts);
   const chain = chainOf(agent);
   const down = await unreachableLocalAccounts(accounts, chain, workspace.config.accounts);
-  const route = () =>
+  const cooldown = new Cooldown();
+  const routeWith = (cool: boolean) =>
     pickRoute({
       chain,
       accounts,
       workspace: workspace.config,
       localOnly,
       credential: (name, account, modelId) =>
+        (cool ? cooldown.why(name) : null) ??
         (down.has(name) ? "no responde" : null) ??
         credentialProblem(account, modelRuntime) ??
         (modelRuntime.getModel(account.baseUrl ? name : account.provider, modelId) ? null : "modelo desconocido") ??
         accountOverLimit(db, name, account),
     });
+  // An account cooling down after a failure is used only when nothing else is left.
+  const route = () => {
+    const r = routeWith(true);
+    return r.ok ? r : routeWith(false);
+  };
   const picked = route();
   if (!picked.ok) throw new SessionError(picked.error, picked.skipped);
 
@@ -148,10 +156,51 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
     approve: opts.onApprovalRequest ? (req) => awaitApproval(db, currentRun || null, req, opts.onApprovalRequest) : undefined,
   });
   const redactLast = middlewares.pop()!;
-  // Limits are checked before every turn, not only at routing: a long session can cross them.
+  let notify: ((message: string) => void) | null = null;
+  const noteSwitch = (note: string, to: Route) => {
+    if (!currentRun) return;
+    const row = db.select({ reason: tables.runs.routingReason }).from(tables.runs).where(eq(tables.runs.id, currentRun)).get();
+    db.update(tables.runs)
+      .set({ account: to.account, model: to.modelId, routingReason: [row?.reason, note].filter(Boolean).join("; ") })
+      .where(eq(tables.runs.id, currentRun))
+      .run();
+    notify?.(`mimi: ${note}`);
+  };
+  // The agent is a Pi virtual model: every request walks the chain again, so an
+  // account over its limit, or one that failed with 429/5xx/network on Pi's
+  // automatic retry, hands over to the next one in the middle of the run.
+  modelRuntime.registerVirtualModel({
+    provider: "mimi",
+    id: agent.name,
+    name: `${agent.name} (mimi)`,
+    thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    contextWindow: modelRuntime.getModel(picked.route.piProvider, picked.route.modelId)?.contextWindow,
+    maxTokens: modelRuntime.getModel(picked.route.piProvider, picked.route.modelId)?.maxTokens,
+    route(request) {
+      const failed = request.failed;
+      const failedAccount = failed && piToAccount.get(failed.model.provider);
+      if (failedAccount && isRetryableAssistantError(failed.message)) cooldown.set(failedAccount, shortError(failed.message.errorMessage));
+      const current = failed?.model ?? request.previous?.model;
+      const next = route();
+      const model = next.ok ? modelRuntime.getModel(next.route.piProvider, next.route.modelId) : undefined;
+      if (!next.ok || !model) {
+        // Nothing usable: the retry stays on the failed model (Pi's own backoff), or the request fails.
+        if (current) return { model: current, thinkingLevel: request.thinkingLevel };
+        throw new Error(`ninguna cuenta disponible: ${next.skipped.map((s) => `${s.ref}: ${s.why}`).join("; ")}`);
+      }
+      if (current && (current.provider !== model.provider || current.id !== model.id)) {
+        const from = piToAccount.get(current.provider) ?? current.provider;
+        const why = next.skipped.find((s) => s.ref.startsWith(`${from}/`))?.why ?? "vuelve a estar disponible";
+        noteSwitch(`${from}: ${why} → ${next.route.account}/${next.route.modelId}`, next.route);
+      }
+      return { model, thinkingLevel: request.thinkingLevel };
+    },
+  });
+  // The budget is checked before every turn, not only at routing: a long session can cross it.
   const limits: ExtensionFactory = (pi) => {
     pi.on("agent_start", () => void (limitStop = null));
     pi.on("turn_start", async (_event, ctx) => {
+      notify = ctx.hasUI ? (m) => ctx.ui.notify(m, "warning") : null;
       const stop = (why: string) => {
         limitStop = why;
         if (ctx.hasUI) ctx.ui.notify(`mimi: ${why}`, "error");
@@ -159,19 +208,10 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
       };
       const budget = workspaceOverBudget(db, workspaceId);
       if (budget) return stop(budget);
-      const account = ctx.model ? piToAccount.get(ctx.model.provider) : undefined;
-      const over = account && accounts[account] ? accountOverLimit(db, account, accounts[account]) : null;
-      if (!over) return;
+      // Only for the agent's own virtual model: a model picked by hand with /model is the user's call.
+      if (ctx.model?.provider !== "mimi") return;
       const next = route();
-      const model = next.ok ? modelRuntime.getModel(next.route.piProvider, next.route.modelId) : undefined;
-      if (!next.ok || !model || !(await pi.setModel(model))) return stop(`${account}: ${over}; no queda otra cuenta en la cadena`);
-      const note = `${account}: ${over} → ${next.route.account}/${next.route.modelId}`;
-      const row = db.select({ reason: tables.runs.routingReason }).from(tables.runs).where(eq(tables.runs.id, currentRun)).get();
-      db.update(tables.runs)
-        .set({ account: next.route.account, model: next.route.modelId, routingReason: [row?.reason, note].filter(Boolean).join("; ") })
-        .where(eq(tables.runs.id, currentRun))
-        .run();
-      if (ctx.hasUI) ctx.ui.notify(`mimi: ${note}`, "warning");
+      if (!next.ok) stop(`ninguna cuenta disponible: ${next.skipped.map((s) => `${s.ref}: ${s.why}`).join("; ")}`);
     });
   };
   const rag = hasRag(workspace.path);
@@ -207,7 +247,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
       services,
       sessionManager,
       sessionStartEvent,
-      model: modelRuntime.getModel(picked.route.piProvider, picked.route.modelId),
+      model: modelRuntime.getModel("mimi", agent.name),
       ...(sandbox
         ? {
             tools: ["bash"],
