@@ -1,0 +1,7 @@
+#!/bin/sh
+# Bun reads .env and bunfig.toml from its working directory. Start it from
+# mimi's own folder so a workspace's .env never loads into mimi's process;
+# the workspace is passed as --cwd.
+here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+ws=$PWD
+cd "$here" && exec "${MIMI_BUN:-bun}" src/main.ts --cwd "$ws" "$@"

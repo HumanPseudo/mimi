@@ -1,0 +1,237 @@
+import { realpathSync } from "node:fs";
+import { parseArgs } from "node:util";
+import { initTheme, InteractiveMode, runPrintMode } from "@earendil-works/pi-coding-agent";
+import {
+  captureEnvKeys,
+  ConfigError,
+  createModelRuntime,
+  credentialProblem,
+  deliverKeys,
+  finishRun,
+  getHistory,
+  hasIdentity,
+  initIdentity,
+  isLocalAccount,
+  listAgents,
+  listSecrets,
+  loadAccounts,
+  openSession,
+  removeSecret,
+  saveAccounts,
+  SessionError,
+  setSecret,
+  hasSecret,
+  tables,
+  findWorkspace,
+} from "@harness/core";
+import { AccountSchema, NameSchema, type Account } from "@harness/shared";
+import { desc, eq } from "drizzle-orm";
+import { askHidden, confirm } from "./ask";
+import { migrate } from "./migrate";
+
+// Read once, before anything is spawned, so no child process inherits it.
+const envPassphrase = process.env.MIMI_PASSPHRASE;
+delete process.env.MIMI_PASSPHRASE;
+const askPassphrase = async () => {
+  if (envPassphrase) return envPassphrase;
+  if (!process.stdin.isTTY) fail("hace falta la frase de paso: usa una terminal o MIMI_PASSPHRASE");
+  return askHidden("Frase de paso de mimi: ");
+};
+
+const HELP = `mimi: agentes por carpeta
+
+  mimi [--agent <nombre>] [-p <prompt>]     abre la TUI (o responde una vez con -p)
+  mimi agents                               agentes de esta carpeta y globales
+  mimi runs                                 últimos runs de esta carpeta
+  mimi account list | check [<n>] [--ping]
+  mimi account add <n> --provider <p> --auth <secret:x|env:X|pi-login|none> [--base-url <url>] [--model <id>]...
+  mimi account pause | resume | remove <n>
+  mimi secret init | list | set <n> | rotate <n> | remove <n>
+  mimi migrate <harness.db>                 pasa la configuración antigua a ~/.mimi (no sobrescribe)
+
+  --confirm-local-only-off   acepta abrir sin localOnly tras un run localOnly
+  MIMI_PASSPHRASE            frase de paso sin preguntar (se borra del entorno al leerla)`;
+
+const { values: flags, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    cwd: { type: "string" },
+    agent: { type: "string", short: "a" },
+    print: { type: "string", short: "p" },
+    "confirm-local-only-off": { type: "boolean" },
+    provider: { type: "string" },
+    auth: { type: "string" },
+    "base-url": { type: "string" },
+    model: { type: "string", multiple: true },
+    billing: { type: "string" },
+    ping: { type: "boolean" },
+    help: { type: "boolean", short: "h" },
+  },
+});
+
+// mimi pins Pi's version and does not load the personal Pi packages, so Pi's
+// startup checks (new version, package updates, catalog refresh) do not apply.
+// The model catalog comes from the cache that the personal `pi` keeps fresh.
+process.env.PI_OFFLINE = "1";
+
+const cwd = flags.cwd ?? process.cwd();
+process.chdir(cwd);
+
+const fail = (msg: string): never => {
+  console.error(`mimi: ${msg}`);
+  process.exit(1);
+};
+
+async function main() {
+  const [cmd, sub, name] = positionals;
+  if (flags.help) return console.log(HELP);
+  if (!cmd) return session();
+  if (cmd === "agents") return agents();
+  if (cmd === "runs") return runs();
+  if (cmd === "account") return account(sub, name);
+  if (cmd === "secret") return secret(sub, name);
+  if (cmd === "migrate") return migrate(sub ?? fail("uso: mimi migrate <ruta a harness.db>"));
+  fail(`orden desconocida: ${cmd}\n\n${HELP}`);
+}
+
+async function session() {
+  let s;
+  try {
+    s = await openSession({
+      cwd,
+      source: "cli",
+      agent: flags.agent,
+      passphrase: askPassphrase,
+      // Without a terminal nobody can answer: untrusted, and nothing is saved.
+      askTrust: process.stdin.isTTY ? (path) => confirm(`${path} tiene recursos de proyecto (.pi/: MCP, ajustes, skills). ¿Confías en esta carpeta?`) : undefined,
+      confirmLocalOnlyOff: flags["confirm-local-only-off"],
+      persistSessions: true,
+    });
+  } catch (error) {
+    if (error instanceof SessionError) {
+      const detail = Array.isArray(error.detail) ? error.detail.map((d: any) => `\n  ${d.ref}: ${d.why}`).join("") : error.detail ? ` (${error.detail})` : "";
+      const hint: Record<string, string> = {
+        local_only_downgrade: "\nEl último run de esta carpeta fue localOnly. Si lo has quitado tú, repite con --confirm-local-only-off.",
+        agent_not_found: "\nCrea ~/.mimi/agents/default.md o .mimi/agents/<nombre>.md, o indica --agent.",
+      };
+      fail(`${error.message}${detail}${hint[error.message] ?? ""}`);
+    }
+    if (error instanceof ConfigError) fail(error.message);
+    throw error;
+  }
+
+  // Pi's TUI ends the process itself (/quit, Ctrl+C): close the run synchronously.
+  process.once("exit", (code) => finishRun(getHistory(), s.runId(), { status: code === 0 ? "done" : "failed" }));
+  console.error(`mimi · ${s.workspace.name} · agente ${s.agent.name} · ${s.routingReason}${s.localOnly ? " · localOnly" : ""}`);
+
+  if (flags.print !== undefined) {
+    const code = await runPrintMode(s.runtime, { mode: "text", initialMessage: flags.print });
+    await s.close(code === 0 ? "done" : "failed");
+    process.exit(code);
+  }
+  initTheme(s.runtime.services.settingsManager.getTheme(), true);
+  await new InteractiveMode(s.runtime, { startupDiagnostics: s.runtime.takeUnreportedDiagnostics() }).run();
+}
+
+function agents() {
+  for (const a of listAgents(cwd)) {
+    console.log(`${a.name.padEnd(16)} ${a.scope.padEnd(9)} ${a.model ?? "(sin modelo)"}${a.fallback?.length ? ` → ${a.fallback.join(" → ")}` : ""}${a.localOnly ? "  localOnly" : ""}`);
+  }
+}
+
+function runs() {
+  const db = getHistory();
+  const ws = findWorkspace(db, realpathSync(cwd));
+  if (!ws) return console.log("Esta carpeta aún no tiene runs.");
+  const rows = db.select().from(tables.runs).where(eq(tables.runs.workspaceId, ws.id)).orderBy(desc(tables.runs.startedAt)).limit(20).all();
+  for (const r of rows) {
+    const input = (r.input ?? "").replace(/\s+/g, " ").slice(0, 50);
+    console.log(`${r.startedAt.toISOString().slice(0, 16)} ${r.status.padEnd(9)} ${(r.agent ?? "").padEnd(10)} ${r.account ?? "-"}/${r.model ?? "-"}  ${input}`);
+  }
+}
+
+async function account(sub?: string, name?: string) {
+  const accounts = loadAccounts();
+  const need = () => (name && accounts[name] ? name : fail(`cuenta desconocida: ${name ?? "(falta el nombre)"}`));
+
+  if (!sub || sub === "list" || sub === "check") {
+    captureEnvKeys(accounts);
+    const runtime = await createModelRuntime(accounts);
+    const names = sub === "check" && name ? [need()] : Object.keys(accounts);
+    if (sub === "check" && flags.ping) await deliverKeys(runtime, accounts, names, askPassphrase);
+    for (const n of names) {
+      const a = accounts[n];
+      const problem = credentialProblem(a, runtime);
+      let line = `${n.padEnd(18)} ${a.provider.padEnd(10)} ${a.auth.padEnd(24)} ${isLocalAccount(a) ? "local " : "      "}${a.paused ? "pausada " : ""}${problem ?? "credencial ok"}`;
+      if (sub === "check" && flags.ping && !problem && !a.paused) line += `  ${await ping(runtime, n, a)}`;
+      console.log(line);
+    }
+    return;
+  }
+  if (sub === "add") {
+    if (!name || !NameSchema.safeParse(name).success) fail("nombre de cuenta inválido (minúsculas, dígitos y guiones)");
+    if (accounts[name!]) fail(`la cuenta ${name} ya existe`);
+    const parsed = AccountSchema.safeParse({
+      provider: flags.provider,
+      auth: flags.auth,
+      baseUrl: flags["base-url"],
+      models: flags.model,
+      billing: flags.billing,
+    });
+    if (!parsed.success) fail(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+    saveAccounts({ ...accounts, [name!]: parsed.data! });
+    const auth = parsed.data!.auth;
+    if (auth.startsWith("secret:") && !hasSecret(auth.slice(7))) console.log(`Falta el secreto: mimi secret set ${auth.slice(7)}`);
+    return console.log(`Cuenta ${name} añadida.`);
+  }
+  if (sub === "pause" || sub === "resume") {
+    const n = need();
+    saveAccounts({ ...accounts, [n]: { ...accounts[n], paused: sub === "pause" ? true : undefined } });
+    return console.log(`Cuenta ${n} ${sub === "pause" ? "en pausa" : "activa"}.`);
+  }
+  if (sub === "remove") {
+    const n = need();
+    const { [n]: _, ...rest } = accounts;
+    saveAccounts(rest);
+    return console.log(`Cuenta ${n} eliminada.`);
+  }
+  fail(`account ${sub}: orden desconocida`);
+}
+
+/** A minimal request with the account's first listed model. */
+async function ping(runtime: Awaited<ReturnType<typeof createModelRuntime>>, name: string, a: Account): Promise<string> {
+  const first = a.models?.[0];
+  const id = typeof first === "string" ? first : first?.id;
+  if (!id) return "(sin modelo para probar)";
+  const model = runtime.getModel(a.baseUrl ? name : a.provider, id);
+  if (!model) return `modelo desconocido: ${id}`;
+  const r = await runtime.completeSimple(model, { messages: [{ role: "user", content: "Responde solo: ok", timestamp: Date.now() }] });
+  return r.stopReason === "error" ? `error: ${(r.errorMessage ?? "").slice(0, 80)}` : "responde";
+}
+
+async function secret(sub?: string, name?: string) {
+  if (sub === "init") {
+    if (hasIdentity()) fail("la identidad ya existe (~/.mimi/identity.age)");
+    const p1 = await askHidden("Nueva frase de paso: ");
+    const p2 = await askHidden("Repítela: ");
+    if (p1 !== p2) fail("las frases no coinciden");
+    await initIdentity(p1);
+    return console.log("Identidad post-cuántica creada. Haz copia de ~/.mimi/identity.age y recuerda la frase: sin ellas se pierden los secretos.");
+  }
+  if (!sub || sub === "list") return console.log(listSecrets().join("\n") || "(sin secretos)");
+  if (!name || !NameSchema.safeParse(name).success) fail("nombre de secreto inválido");
+  if (sub === "set" || sub === "rotate") {
+    if (sub === "set" && hasSecret(name!)) fail(`${name} ya existe; usa rotate`);
+    if (sub === "rotate" && !hasSecret(name!)) fail(`${name} no existe; usa set`);
+    if (!hasIdentity()) fail("primero: mimi secret init");
+    await setSecret(name!, (await askHidden(`Valor de ${name} (no se muestra): `)).trim());
+    return console.log(`Secreto ${name} guardado.`);
+  }
+  if (sub === "remove") {
+    removeSecret(name!);
+    return console.log(`Secreto ${name} eliminado.`);
+  }
+  fail(`secret ${sub}: orden desconocida`);
+}
+
+main().catch((error) => { if (process.env.MIMI_DEBUG) console.error(error); fail(error instanceof Error ? error.message : String(error)); });

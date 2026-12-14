@@ -1,0 +1,14 @@
+{
+  "name": "@harness/cli",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "mimi": "bin/mimi"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@harness/core": "workspace:*",
+    "@harness/shared": "workspace:*",
+    "drizzle-orm": "^0.45.4"
+  }
+}
