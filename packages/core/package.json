@@ -1,0 +1,17 @@
+{
+  "name": "@harness/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@harness/shared": "workspace:*",
+    "age-encryption": "^0.3.1",
+    "drizzle-orm": "^0.45.4",
+    "zod": "^3.23.0",
+    "@harness/sandbox": "workspace:*"
+  }
+}

@@ -1,0 +1,301 @@
+import { join, sep } from "node:path";
+import {
+  createAgentSessionFromServices,
+  createAgentSessionRuntime,
+  createAgentSessionServices,
+  createBashToolDefinition,
+  createMcpExtension,
+  getAgentDir,
+  hasTrustRequiringProjectResources,
+  ModelRuntime,
+  ProjectTrustStore,
+  SessionManager,
+  SettingsManager,
+  type AgentSessionRuntime,
+  type CreateAgentSessionRuntimeFactory,
+  type ExtensionFactory,
+  type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+// Not in the package's "exports"; imported by path, so Pi's version is pinned.
+import { loadMcpConfig } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/config.js";
+import { startSandbox, type SandboxConfig, type SandboxRuntime } from "@harness/sandbox";
+import type { Account, AccountsFile } from "@harness/shared";
+import { isLocalAccount, loadAccounts, modelsPath, takeEnvKeys, writeModelsJson } from "./accounts";
+import { loadAgent, type Agent } from "./agents";
+import { mimiHome } from "./files";
+import { finishRun, lastRunWasLocalOnly, logSecretAccess, openHistory, recordSession, registerWorkspace, startRun, type History } from "./history";
+import { pickRoute, type Route } from "./routing";
+import { hasSecret, Vault } from "./secrets";
+import { loadWorkspace, NOTES_INSTRUCTION, type Workspace } from "./workspace";
+
+// Per process: env keys leave the environment once; the vault is unlocked once.
+const envKeys = new Map<string, string>();
+let vault: Vault | null = null;
+let history: History | null = null;
+
+export const getHistory = () => (history ??= openHistory());
+
+export async function unlockVault(passphrase: string) {
+  vault ??= await Vault.unlock(passphrase, (name) => logSecretAccess(getHistory(), name));
+}
+
+export class SessionError extends Error {
+  constructor(code: string, readonly detail?: unknown) {
+    super(code);
+  }
+}
+
+export type OpenSessionOptions = {
+  cwd: string;
+  source: "cli" | "api";
+  agent?: string;
+  /** Asked only when the chain needs a secret and the vault is locked. */
+  passphrase?: () => Promise<string>;
+  /** Asked when the folder has resources that need trust and Pi has no saved decision. */
+  askTrust?: (path: string) => Promise<boolean>;
+  /** Required to drop localOnly after a localOnly run in the same workspace. */
+  confirmLocalOnlyOff?: boolean;
+  /** Pi session files: persisted (CLI) or in memory (API). */
+  persistSessions?: boolean;
+  sandbox?: SandboxConfig | null;
+  run?: { title?: string | null; parentRunId?: string | null; targetScope?: string | null; meta?: Record<string, unknown> };
+};
+
+export type OpenSession = {
+  runtime: AgentSessionRuntime;
+  workspace: Workspace;
+  workspaceId: string;
+  agent: Agent;
+  route: Route;
+  routingReason: string;
+  localOnly: boolean;
+  sandbox: SandboxRuntime | null;
+  /** The run of the active Pi session (a new run after /new, /resume or /fork). */
+  runId(): string;
+  close(status?: "done" | "failed" | "cancelled", error?: string): Promise<void>;
+};
+
+function chainOf(agent: Agent) {
+  return [...(agent.model ? [agent.model] : []), ...(agent.fallback ?? [])];
+}
+
+export async function openSession(opts: OpenSessionOptions): Promise<OpenSession> {
+  const workspace = loadWorkspace(opts.cwd);
+  const accounts = loadAccounts();
+  captureEnvKeys(accounts);
+
+  const agentName = opts.agent ?? workspace.config.agent ?? "default";
+  const agent = loadAgent(agentName, workspace.path);
+  if (!agent) throw new SessionError("agent_not_found", agentName);
+  const localOnly = Boolean(workspace.config.localOnly || agent.localOnly);
+
+  const db = getHistory();
+  const workspaceId = registerWorkspace(db, workspace);
+  // .mimi/ is writable by the agent: dropping localOnly must come from the user.
+  if (!localOnly && !opts.confirmLocalOnlyOff && lastRunWasLocalOnly(db, workspaceId)) {
+    throw new SessionError("local_only_downgrade");
+  }
+
+  const modelRuntime = await createModelRuntime(accounts);
+  const usable = (name: string, account: Account) => credentialProblem(account, modelRuntime);
+  const chain = chainOf(agent);
+  const down = await unreachableLocalAccounts(accounts, chain, workspace.config.accounts);
+  const picked = pickRoute({
+    chain,
+    accounts,
+    workspace: workspace.config,
+    localOnly,
+    credential: (name, account, modelId) =>
+      (down.has(name) ? "no responde" : null) ??
+      usable(name, account) ?? (modelRuntime.getModel(account.baseUrl ? name : account.provider, modelId) ? null : "modelo desconocido"),
+  });
+  if (!picked.ok) throw new SessionError(picked.error, picked.skipped);
+
+  // The chosen account may ask for the passphrase; fallbacks get a secret only if the vault is already open.
+  await deliverKeys(modelRuntime, accounts, [picked.route.account], opts.passphrase);
+  await deliverKeys(modelRuntime, accounts, chain.map((ref) => ref.slice(0, ref.indexOf("/"))));
+
+  const agentDir = getAgentDir();
+  const trusted = await resolveTrust(workspace.path, agentDir, opts.askTrust);
+
+  let sandbox: SandboxRuntime | null = null;
+  if (opts.sandbox) {
+    if (agent.tools && !agent.tools.includes("bash")) throw new SessionError("sandbox_requires_bash_tool");
+    sandbox = await startSandbox(opts.sandbox);
+  }
+
+  let currentRun = "";
+  let stopRecording: (() => void) | null = null;
+  const piToAccount = new Map(Object.entries(accounts).map(([n, a]) => [a.baseUrl ? n : a.provider, n]));
+
+  const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
+    const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: trusted });
+    const services = await createAgentSessionServices({
+      cwd,
+      agentDir,
+      settingsManager,
+      modelRuntime,
+      resourceLoaderOptions: {
+        // The user's personal Pi extensions and global skills stay out of mimi.
+        noExtensions: true,
+        extensionFactories: [mcpExtension(agent)],
+        skillsOverride: (base) => ({ ...base, skills: base.skills.filter((s) => s.filePath.startsWith(cwd + sep)) }),
+        appendSystemPromptOverride: (base) => [...base, agent.prompt, NOTES_INSTRUCTION].filter(Boolean),
+      },
+    });
+    const created = await createAgentSessionFromServices({
+      services,
+      sessionManager,
+      sessionStartEvent,
+      model: modelRuntime.getModel(picked.route.piProvider, picked.route.modelId),
+      ...(sandbox
+        ? {
+            tools: ["bash"],
+            customTools: [
+              createBashToolDefinition(sandbox.info.workingDir, { operations: sandbox.operations, exposeSessionEnvironment: false }) as unknown as ToolDefinition,
+            ],
+          }
+        : agent.tools
+          ? { tools: agent.tools }
+          : {}),
+    });
+
+    // One Pi session = one run: a replacement closes the previous run.
+    stopRecording?.();
+    if (currentRun) finishRun(db, currentRun, { status: "done" });
+    currentRun = startRun(db, {
+      workspaceId,
+      source: opts.source,
+      agent: agent.name,
+      account: picked.route.account,
+      model: picked.route.modelId,
+      routingReason: picked.reason,
+      localOnly,
+      title: opts.run?.title ?? null,
+      input: "",
+      parentRunId: opts.run?.parentRunId ?? null,
+      targetScope: opts.run?.targetScope ?? null,
+      metaJson: JSON.stringify({ skipped: picked.skipped, trusted, sandbox: sandbox?.info ?? null, piSession: sessionManager.getSessionFile?.() ?? null, ...opts.run?.meta }),
+    });
+    stopRecording = recordSession(db, currentRun, created.session, (p) => piToAccount.get(p) ?? p);
+    return { ...created, services, diagnostics: services.diagnostics };
+  };
+
+  try {
+    const sessionManager = opts.persistSessions
+      ? SessionManager.create(workspace.path, join(mimiHome(), "sessions"))
+      : SessionManager.inMemory(workspace.path);
+    const runtime = await createAgentSessionRuntime(createRuntime, { cwd: workspace.path, agentDir, sessionManager });
+    let closed = false;
+    return {
+      runtime,
+      workspace,
+      workspaceId,
+      agent,
+      route: picked.route,
+      routingReason: picked.reason,
+      localOnly,
+      sandbox,
+      runId: () => currentRun,
+      async close(status = "done", error) {
+        if (closed) return;
+        closed = true;
+        stopRecording?.();
+        finishRun(db, currentRun, { status, error: error ?? null });
+        await runtime.dispose().catch(() => undefined);
+        await sandbox?.close();
+      },
+    };
+  } catch (error) {
+    if (currentRun) finishRun(db, currentRun, { status: "failed", error: String(error) });
+    await sandbox?.close();
+    throw error;
+  }
+}
+
+/** Pi's model runtime over mimi's own models.json, regenerated from accounts.json. */
+export async function createModelRuntime(accounts: AccountsFile) {
+  writeModelsJson(accounts);
+  // refreshOnCreate runs the availability check that hasConfiguredAuth reads (no network: allowModelNetwork stays off).
+  return ModelRuntime.create({ modelsPath: modelsPath(), refreshOnCreate: true });
+}
+
+const authParts = (account: Account) => {
+  const i = account.auth.indexOf(":");
+  return i < 0 ? { kind: account.auth, ref: "" } : { kind: account.auth.slice(0, i), ref: account.auth.slice(i + 1) };
+};
+
+/** Why an account's credential is unavailable, or null. Never reads a secret. */
+export function credentialProblem(account: Account, modelRuntime: ModelRuntime): string | null {
+  const { kind, ref } = authParts(account);
+  if (kind === "env" && !envKeys.has(ref)) return `falta la variable ${ref}`;
+  if (kind === "secret" && !hasSecret(ref)) return `no existe el secreto ${ref}`;
+  if (kind === "pi-login" && !modelRuntime.hasConfiguredAuth(account.provider)) return `sin login de Pi para ${account.provider}`;
+  return null;
+}
+
+/** Moves the `env:` keys of these accounts out of the environment (see takeEnvKeys). */
+export function captureEnvKeys(accounts: AccountsFile) {
+  for (const [k, v] of takeEnvKeys(accounts)) envKeys.set(k, v);
+}
+
+/**
+ * Hands Pi the keys of these accounts, in memory, so a fallback or /model switch
+ * to them works. Secrets need the vault: unlocked once, and only when `passphrase`
+ * is given; without it, secret accounts are skipped while the vault is locked.
+ */
+export async function deliverKeys(modelRuntime: ModelRuntime, accounts: AccountsFile, accountNames: string[], passphrase?: () => Promise<string>) {
+  for (const name of new Set(accountNames)) {
+    const account = accounts[name];
+    if (!account || account.paused || credentialProblem(account, modelRuntime)) continue;
+    const { kind, ref } = authParts(account);
+    const provider = account.baseUrl ? name : account.provider;
+    if (kind === "none") await modelRuntime.setRuntimeApiKey(provider, "local"); // Pi wants some credential
+    else if (kind === "env") await modelRuntime.setRuntimeApiKey(provider, envKeys.get(ref)!);
+    else if (kind === "secret") {
+      if (!vault) {
+        if (!passphrase) continue;
+        await unlockVault(await passphrase());
+      }
+      await modelRuntime.setRuntimeApiKey(provider, await vault!.get(ref));
+    }
+  }
+}
+
+/** Local endpoints (Ollama, llama.cpp) are often just off: ask them before routing to them. */
+async function unreachableLocalAccounts(accounts: AccountsFile, chain: string[], remap: Record<string, string> = {}) {
+  const names = new Set(chain.map((ref) => ref.slice(0, ref.indexOf("/"))));
+  for (const n of [...names]) if (accounts[n] && remap[accounts[n].provider]) names.add(remap[accounts[n].provider]);
+  const down = new Set<string>();
+  await Promise.all(
+    [...names]
+      .filter((n) => accounts[n] && isLocalAccount(accounts[n]))
+      .map((n) =>
+        fetch(`${accounts[n].baseUrl!.replace(/\/$/, "")}/models`, { signal: AbortSignal.timeout(1000) }).catch(() => down.add(n)),
+      ),
+  );
+  return down;
+}
+
+export async function resolveTrust(path: string, agentDir: string, ask?: (path: string) => Promise<boolean>): Promise<boolean> {
+  if (!hasTrustRequiringProjectResources(path)) return false;
+  // Pi's own trust store: `pi` and `mimi` share the decision for a folder.
+  const store = new ProjectTrustStore(agentDir);
+  const saved = store.get(path);
+  if (saved !== null || !ask) return saved === true;
+  const decision = await ask(path);
+  store.set(path, decision);
+  return decision;
+}
+
+/** MCP from mcp.json (global + trusted project), limited to the agent's `mcp:` list. */
+function mcpExtension(agent: Agent): ExtensionFactory {
+  if (!agent.mcp) return createMcpExtension();
+  const allow = new Set(agent.mcp);
+  return createMcpExtension({
+    loadConfig: (ctx) => {
+      const config = loadMcpConfig({ agentDir: getAgentDir(), cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() });
+      return { ...config, servers: config.servers.filter((s: { name: string }) => allow.has(s.name)) };
+    },
+  });
+}
