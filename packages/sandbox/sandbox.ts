@@ -157,6 +157,37 @@ export function assertAllowHostsWithinScope(allowHosts: string[], targetScope: s
   }
 }
 
+const scopeTokens = (scope: string) => scope.toLowerCase().split(/[\s,;()]+/).filter(Boolean);
+const CIDR = /^(?:\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/;
+const IPV4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+
+/**
+ * A chained run may only narrow its parent's scope: each token of the child's
+ * scope is a token of the parent's, an IP inside a parent CIDR, or a CIDR
+ * inside one; each allowed host is one of the parent's, when the parent had a sandbox.
+ */
+export function assertScopeWithin(
+  child: { targetScope: string | null; allowHosts?: string[] },
+  parent: { targetScope: string | null; allowHosts?: string[] },
+): void {
+  if (parent.targetScope) {
+    const tokens = scopeTokens(parent.targetScope);
+    const cidrs = tokens.filter((t) => CIDR.test(t));
+    for (const t of child.targetScope ? scopeTokens(child.targetScope) : []) {
+      const inside =
+        tokens.includes(t) ||
+        (IPV4.test(t) && cidrs.some((c) => ipv4InCidr(t, c))) ||
+        (CIDR.test(t) && cidrs.some((c) => Number(t.split("/")[1]) >= Number(c.split("/")[1]) && ipv4InCidr(t.split("/")[0], c)));
+      if (!inside) throw new Error(`target_scope_outside_parent:${t}`);
+    }
+  }
+  // A parent without a sandbox (a planner) sets no host ceiling; the scope still applies.
+  if (child.allowHosts?.length && parent.allowHosts) {
+    const allowed = new Set(parent.allowHosts);
+    for (const h of child.allowHosts) if (!allowed.has(h)) throw new Error(`allow_host_outside_parent:${h}`);
+  }
+}
+
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
