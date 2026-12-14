@@ -80,29 +80,44 @@ const argv = process.argv.slice(2);
 const cwdAt = argv[0] === "--cwd" ? 2 : 0;
 const runArgs = argv[cwdAt] === "run" ? argv.slice(cwdAt + 1) : null;
 
-const { values: flags, positionals } = parseArgs({
-  args: runArgs ? argv.slice(0, cwdAt) : argv,
-  allowPositionals: true,
-  options: {
-    cwd: { type: "string" },
-    agent: { type: "string", short: "a" },
-    print: { type: "string", short: "p" },
-    "confirm-local-only-off": { type: "boolean" },
-    provider: { type: "string" },
-    auth: { type: "string" },
-    "base-url": { type: "string" },
-    model: { type: "string", multiple: true },
-    billing: { type: "string" },
-    ping: { type: "boolean" },
-    month: { type: "string" },
-    usd: { type: "string" },
-    tokens: { type: "string" },
-    clear: { type: "boolean" },
-    full: { type: "boolean" },
-    mode: { type: "string" },
-    help: { type: "boolean", short: "h" },
-  },
-});
+const parsed = (() => {
+  try {
+    return parseArgs({
+      args: runArgs ? argv.slice(0, cwdAt) : argv,
+      allowPositionals: true,
+      options: {
+        cwd: { type: "string" },
+        agent: { type: "string", short: "a" },
+        print: { type: "string", short: "p" },
+        "confirm-local-only-off": { type: "boolean" },
+        provider: { type: "string" },
+        auth: { type: "string" },
+        "base-url": { type: "string" },
+        model: { type: "string", multiple: true },
+        billing: { type: "string" },
+        ping: { type: "boolean" },
+        month: { type: "string" },
+        usd: { type: "string" },
+        tokens: { type: "string" },
+        clear: { type: "boolean" },
+        full: { type: "boolean" },
+        mode: { type: "string" },
+        help: { type: "boolean", short: "h" },
+      },
+    });
+  } catch (error) {
+    // A missing value or an unknown option: say which, without a stack trace.
+    const e = error as { code?: string; message?: string };
+    const option = e.message?.match(/--[\w-]+/)?.[0] ?? "";
+    const why =
+      e.code === "ERR_PARSE_ARGS_INVALID_OPTION_VALUE" ? `falta el valor de ${option}${option === "--agent" ? " (mira los agentes con: mimi agents)" : ""}`
+      : e.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? `opción desconocida ${option}`
+      : (e.message ?? String(error));
+    console.error(`mimi: ${why}\n\n${HELP}`);
+    process.exit(2);
+  }
+})();
+const { values: flags, positionals } = parsed;
 
 // mimi pins Pi's version and does not load the personal Pi packages, so Pi's
 // startup checks (new version, package updates, catalog refresh) do not apply.
