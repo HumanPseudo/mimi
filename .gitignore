@@ -14,3 +14,6 @@ bun.lockb
 *.db-wal
 *.db-journal
 
+
+# Local planning notes
+docs/plan.md
