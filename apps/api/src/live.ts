@@ -1,4 +1,4 @@
-import { finishRun, getHistory, redactDeep, redactText, reopenRun, runSkill, textOf, type OpenSession, type Workspace } from "@harness/core";
+import { finishRun, getHistory, redactDeep, redactText, reopenRun, runSkill, textOf, type ApprovalRow, type OpenSession, type Workspace } from "@harness/core";
 
 /**
  * Runs that are still in this process: a chat whose Pi session stays open for
@@ -76,7 +76,10 @@ export function startChat(s: OpenSession): LiveRun & { send(input: string): Prom
       try {
         await s.runtime.session.prompt(input);
         const last = s.runtime.session.messages.at(-1) as { role?: string; stopReason?: string; errorMessage?: string } | undefined;
-        if (cancelled || last?.stopReason === "aborted") status = "cancelled";
+        if (s.limitStop()) {
+          status = "failed";
+          error = s.limitStop()!;
+        } else if (cancelled || last?.stopReason === "aborted") status = "cancelled";
         else if (last?.role === "assistant" && last.stopReason === "error") {
           status = "failed";
           error = last.errorMessage;
@@ -112,6 +115,12 @@ export function startChat(s: OpenSession): LiveRun & { send(input: string): Prom
 
   live.set(id, run);
   return run;
+}
+
+/** A tool call of a live chat waits for a decision: tell whoever follows the run. */
+export function announceApproval(row: ApprovalRow) {
+  const run = row.runId ? live.get(row.runId) : undefined;
+  if (run) emit(run, { type: "approval", id: row.id, toolName: row.toolName, args: JSON.parse(row.argsJson ?? "{}"), reason: row.reason });
 }
 
 /** Starts a skill script; resolves with its run id once it is running. */

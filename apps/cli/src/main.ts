@@ -29,6 +29,12 @@ import {
   rejectProposal,
   runSkill,
   loadWorkspace,
+  registerWorkspace,
+  getBudget,
+  setBudget,
+  monthOf,
+  spendByAccount,
+  spendByWorkspace,
 } from "@harness/core";
 import { AccountSchema, NameSchema, type Account } from "@harness/shared";
 import { desc, eq } from "drizzle-orm";
@@ -56,6 +62,8 @@ const HELP = `mimi: agentes por carpeta
   mimi migrate <harness.db>                 pasa la configuración antigua a ~/.mimi (no sobrescribe)
   mimi run <skill> [args…]                  ejecuta el script de una skill sin modelo (0 tokens)
   mimi skill list | approve <n> | reject <n>  skills y propuestas del agente
+  mimi usage [--month AAAA-MM]              gasto del mes por cuenta y por workspace, frente a límites
+  mimi budget [--usd <n>] [--tokens <n>] [--clear]  presupuesto mensual de esta carpeta
 
   --confirm-local-only-off   acepta abrir sin localOnly tras un run localOnly
   MIMI_PASSPHRASE            frase de paso sin preguntar (se borra del entorno al leerla)`;
@@ -79,6 +87,10 @@ const { values: flags, positionals } = parseArgs({
     model: { type: "string", multiple: true },
     billing: { type: "string" },
     ping: { type: "boolean" },
+    month: { type: "string" },
+    usd: { type: "string" },
+    tokens: { type: "string" },
+    clear: { type: "boolean" },
     help: { type: "boolean", short: "h" },
   },
 });
@@ -106,6 +118,8 @@ async function main() {
   if (cmd === "account") return account(sub, name);
   if (cmd === "secret") return secret(sub, name);
   if (cmd === "skill") return skill(sub, name);
+  if (cmd === "usage") return usage();
+  if (cmd === "budget") return budget();
   if (cmd === "migrate") return migrate(sub ?? fail("uso: mimi migrate <ruta a harness.db>"));
   fail(`orden desconocida: ${cmd}\n\n${HELP}`);
 }
@@ -129,6 +143,7 @@ async function session() {
       const hint: Record<string, string> = {
         local_only_downgrade: "\nEl último run de esta carpeta fue localOnly. Si lo has quitado tú, repite con --confirm-local-only-off.",
         agent_not_found: "\nCrea ~/.mimi/agents/default.md o .mimi/agents/<nombre>.md, o indica --agent.",
+        budget_exceeded: "\nSube o quita el presupuesto con mimi budget, o en el dashboard (Gasto).",
       };
       fail(`${error.message}${detail}${hint[error.message] ?? ""}`);
     }
@@ -143,8 +158,13 @@ async function session() {
   console.error(`mimi · ${s.workspace.name} · agente ${s.agent.name} · ${s.routingReason}${s.localOnly ? " · localOnly" : ""}`);
 
   if (flags.print !== undefined) {
-    const code = await runPrintMode(s.runtime, { mode: "text", initialMessage: flags.print });
-    await s.close(code === 0 ? "done" : "failed");
+    let code = await runPrintMode(s.runtime, { mode: "text", initialMessage: flags.print });
+    const stop = s.limitStop();
+    if (stop) {
+      console.error(`mimi: ${stop}`);
+      code = 1;
+    }
+    await s.close(code === 0 ? "done" : "failed", stop ?? undefined);
     process.exit(code);
   }
   initTheme(s.runtime.services.settingsManager.getTheme(), true);
@@ -172,6 +192,56 @@ function skill(sub?: string, name?: string) {
     return console.log(`Propuesta ${name} descartada.`);
   }
   fail(`skill ${sub}: orden desconocida`);
+}
+
+const usd = (n: number) => `$${n.toFixed(2)}`;
+
+function usage() {
+  if (flags.month && !/^\d{4}-\d{2}$/.test(flags.month)) fail("--month: AAAA-MM");
+  const db = getHistory();
+  const month = monthOf(flags.month);
+  let accounts: ReturnType<typeof loadAccounts> = {};
+  try {
+    accounts = loadAccounts();
+  } catch {
+    // spend is still worth showing
+  }
+  const byAccount = spendByAccount(db, month);
+  const ym = `${month.from.getFullYear()}-${String(month.from.getMonth() + 1).padStart(2, "0")}`;
+  console.log(`Gasto de ${ym} por cuenta:`);
+  for (const n of [...new Set([...Object.keys(accounts), ...Object.keys(byAccount)])].sort()) {
+    const s = byAccount[n] ?? { costUsd: 0, tokens: 0, requests: 0, errors: 0 };
+    const l = accounts[n]?.limits;
+    const limit = [l?.monthlyUsd !== undefined ? `de ${usd(l.monthlyUsd)}` : "", l?.monthlyTokens !== undefined ? `${s.tokens}/${l.monthlyTokens} tokens` : ""].filter(Boolean).join(", ");
+    console.log(`  ${n.padEnd(18)} ${usd(s.costUsd).padStart(9)} ${String(s.tokens).padStart(10)} tokens ${String(s.requests).padStart(5)} resp.${limit ? `  límite: ${limit}` : ""}`);
+  }
+  const byWs = spendByWorkspace(db, month);
+  console.log("Por workspace:");
+  for (const w of db.select().from(tables.workspaces).all()) {
+    const s = byWs[w.id];
+    const b = getBudget(db, w.id);
+    if (!s && !b) continue;
+    const budget = b ? `  presupuesto: ${[b.monthlyUsd !== null ? usd(b.monthlyUsd) : "", b.monthlyTokens !== null ? `${b.monthlyTokens} tokens` : ""].filter(Boolean).join(", ")}` : "";
+    console.log(`  ${w.name.padEnd(18)} ${usd(s?.costUsd ?? 0).padStart(9)} ${String(s?.tokens ?? 0).padStart(10)} tokens${budget}  ${w.path}`);
+  }
+}
+
+function budget() {
+  const db = getHistory();
+  const id = registerWorkspace(db, loadWorkspace(cwd));
+  const num = (v: string | undefined, name: string) => {
+    if (v === undefined) return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : fail(`--${name}: un número ≥ 0`);
+  };
+  if (flags.clear) setBudget(db, id, null);
+  else if (flags.usd !== undefined || flags.tokens !== undefined) {
+    const current = getBudget(db, id) ?? { monthlyUsd: null, monthlyTokens: null };
+    const t = num(flags.tokens, "tokens");
+    setBudget(db, id, { monthlyUsd: num(flags.usd, "usd") ?? current.monthlyUsd, monthlyTokens: t === undefined ? current.monthlyTokens : Math.floor(t) });
+  }
+  const b = getBudget(db, id);
+  console.log(b ? `Presupuesto mensual: ${b.monthlyUsd !== null ? usd(b.monthlyUsd) : "sin límite en $"} · ${b.monthlyTokens !== null ? `${b.monthlyTokens} tokens` : "sin límite de tokens"}` : "Sin presupuesto.");
 }
 
 function agents() {

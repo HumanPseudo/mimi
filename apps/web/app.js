@@ -60,6 +60,36 @@ const fmtDate = (d) => (d ? new Date(d).toLocaleString() : "");
 const short = (s, n = 120) => (s && s.length > n ? s.slice(0, n) + "…" : s ?? "");
 const statusEl = (s) => h("span", { class: `status-${s}` }, s);
 const workspace = () => wsSelect.value || null;
+const money = (n) => `$${(n ?? 0).toFixed(n >= 100 ? 0 : 2)}`;
+const tokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)} k` : String(n ?? 0));
+
+/** "spent / limit" with a bar; no limit: just the spend. */
+function meter(spent, limit, fmt) {
+  if (limit == null) return h("span", {}, fmt(spent));
+  const pct = limit > 0 ? Math.min(100, (100 * spent) / limit) : 100;
+  const bar = h("div", { class: pct >= 100 ? "over" : pct >= 80 ? "near" : "" });
+  bar.style.width = `${pct}%`;
+  return h("div", { class: "meter", title: `${fmt(spent)} de ${fmt(limit)}` }, bar, h("span", {}, `${fmt(spent)} / ${fmt(limit)}`));
+}
+
+/** A tool call waiting for a decision. */
+function approvalCard(a) {
+  const msg = h("span", { class: "muted" });
+  const decide = (approve) =>
+    api("POST", `/approvals/${a.id}`, { approve }).then(
+      () => card.replaceChildren(h("span", { class: approve ? "ok" : "warn" }, `${approve ? "Aprobada" : "Denegada"}: ${a.toolName}`)),
+      (e) => (msg.textContent = e.data.error === "approval_not_pending" ? "Ya no está pendiente (decidida, caducada o el run terminó)." : e.message),
+    );
+  const card = h(
+    "div",
+    { class: "msg approval" },
+    h("strong", {}, `¿Permitir ${a.toolName}?`),
+    h("div", { class: "muted" }, a.reason ?? ""),
+    h("pre", {}, short(typeof a.args === "string" ? a.args : JSON.stringify(a.args ?? {}, null, 2), 1500)),
+    h("div", { class: "row" }, h("button", { class: "primary", onclick: () => decide(true) }, "Aprobar"), h("button", { class: "danger", onclick: () => decide(false) }, "Denegar"), msg),
+  );
+  return card;
+}
 
 /** Reads a server-sent event stream with the token in a header (EventSource cannot send one). */
 async function follow(path, onEvent) {
@@ -232,6 +262,9 @@ async function chatScreen(runId) {
         if (e.text) add("assistant", e.text);
       } else if (e.role === "user") add("user", e.text);
       else if (e.role === "toolResult") list.append(h("details", { class: "msg tool" }, h("summary", {}, `resultado de ${e.toolName ?? "herramienta"}`), h("pre", {}, short(e.text, 4000))));
+    } else if (e.type === "approval") {
+      list.append(approvalCard(e));
+      list.lastChild.scrollIntoView({ block: "end" });
     } else if (e.type === "tool_start") add("tool", `→ ${e.name} ${short(JSON.stringify(e.args ?? {}), 200)}`);
     else if (e.type === "status") {
       setBusy(Boolean(e.busy));
@@ -285,6 +318,7 @@ async function chatScreen(runId) {
       if (m.role === "toolResult") list.append(h("details", { class: "msg tool" }, h("summary", {}, "resultado de herramienta"), h("pre", {}, short(m.content, 4000))));
       else if (m.content) add(m.role === "user" ? "user" : "assistant", m.content);
     }
+    if (r.live) for (const a of r.approvals.filter((x) => x.status === "pending").reverse()) list.append(approvalCard({ ...a, args: a.argsJson }));
     follow(`/runs/${runId}/events`, onEvent);
   }
   input.focus();
@@ -345,6 +379,12 @@ async function runScreen(id) {
       ? [
           h("h3", {}, `Herramientas (${r.toolCalls.length})`),
           h("table", {}, h("tr", {}, ...["Herramienta", "Estado", "ms", "Argumentos"].map((t) => h("th", {}, t))), r.toolCalls.map((t) => h("tr", {}, h("td", { class: "mono" }, t.toolName), h("td", {}, t.status), h("td", {}, t.durationMs ?? ""), h("td", {}, h("details", {}, h("summary", {}, short(t.argsJson, 60)), h("pre", {}, t.argsJson ?? "")))))),
+        ]
+      : "",
+    r.approvals.length
+      ? [
+          h("h3", {}, `Aprobaciones (${r.approvals.length})`),
+          h("table", {}, h("tr", {}, ...["Herramienta", "Estado", "Pedida", "Argumentos"].map((t) => h("th", {}, t))), r.approvals.map((a) => h("tr", {}, h("td", { class: "mono" }, a.toolName), h("td", {}, a.status), h("td", { class: "muted" }, fmtDate(a.requestedAt)), h("td", {}, h("pre", {}, short(a.argsJson, 300)))))),
         ]
       : "",
     r.usageEvents.length ? [h("h3", {}, "Uso"), h("div", { class: "panel mono" }, `${usage.input} tokens de entrada · ${usage.output} de salida · $${usage.cost.toFixed(4)}`)] : "",
@@ -496,7 +536,8 @@ async function accountsScreen() {
   const table = h("div");
   const loadTable = async () => {
     try {
-      const r = await api("GET", "/accounts");
+      const [r, u] = await Promise.all([api("GET", "/accounts"), api("GET", "/usage")]);
+      const spend = Object.fromEntries(u.accounts.map((a) => [a.name, a]));
       const toggle = async (a) => {
         const f = await api("GET", `/files?${qs({ kind: "accounts" })}`);
         const data = JSON.parse(f.content);
@@ -510,7 +551,7 @@ async function accountsScreen() {
         h(
           "table",
           {},
-          h("tr", {}, ...["Cuenta", "Proveedor", "Credencial", "Endpoint", "Estado", ""].map((t) => h("th", {}, t))),
+          h("tr", {}, ...["Cuenta", "Proveedor", "Credencial", "Endpoint", "Estado", "Este mes", ""].map((t) => h("th", {}, t))),
           r.accounts.map((a) =>
             h(
               "tr",
@@ -520,6 +561,7 @@ async function accountsScreen() {
               h("td", { class: "mono" }, a.auth),
               h("td", { class: "mono" }, a.baseUrl ?? "catálogo de Pi", a.local ? h("span", { class: "badge" }, "local") : ""),
               h("td", {}, a.paused ? h("span", { class: "warn" }, "en pausa") : a.problem ? h("span", { class: "error" }, a.problem) : h("span", { class: "ok" }, "lista")),
+              h("td", {}, spendCell(spend[a.name])),
               h("td", {}, h("button", { onclick: () => toggle(a) }, a.paused ? "Reanudar" : "Pausar")),
             ),
           ),
@@ -586,6 +628,69 @@ async function secretsScreen() {
   );
 }
 
+function spendCell(a) {
+  if (!a) return "";
+  const s = a.spend;
+  return h(
+    "div",
+    {},
+    meter(s.costUsd, a.limits?.monthlyUsd, money),
+    a.limits?.monthlyTokens != null ? meter(s.tokens, a.limits.monthlyTokens, tokens) : h("div", { class: "muted" }, `${tokens(s.tokens)} tokens · ${s.requests} respuestas${s.errors ? ` · ${s.errors} errores` : ""}`),
+  );
+}
+
+async function usageScreen(ym) {
+  const now = new Date();
+  ym ??= `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const r = await api("GET", `/usage?${qs({ month: ym })}`);
+  const monthInput = h("input", { type: "month", value: ym, onchange: () => (location.hash = `#/usage/${monthInput.value}`) });
+  const total = r.accounts.reduce((t, a) => ({ cost: t.cost + a.spend.costUsd, tokens: t.tokens + a.spend.tokens }), { cost: 0, tokens: 0 });
+
+  const budgetRow = (w) => {
+    const usd = h("input", { type: "number", min: "0", step: "0.01", placeholder: "USD", value: w.budget?.monthlyUsd ?? "", class: "num" });
+    const tok = h("input", { type: "number", min: "0", step: "1000", placeholder: "tokens", value: w.budget?.monthlyTokens ?? "", class: "num" });
+    const msg = h("span");
+    const save = () =>
+      api("PUT", `/workspaces/${w.id}/budget`, { monthlyUsd: usd.value, monthlyTokens: tok.value }).then(
+        () => setTimeout(route, 300),
+        (e) => ((msg.className = "error"), (msg.textContent = e.message)),
+      );
+    return h(
+      "tr",
+      {},
+      h("td", { title: w.path }, w.name),
+      h("td", {}, meter(w.spend.costUsd, w.budget?.monthlyUsd, money)),
+      h("td", {}, meter(w.spend.tokens, w.budget?.monthlyTokens, tokens)),
+      h("td", {}, h("div", { class: "row" }, usd, tok, h("button", { onclick: save }, "Guardar"), msg)),
+    );
+  };
+
+  main.replaceChildren(
+    h("h2", {}, "Gasto"),
+    h("div", { class: "row" }, monthInput, h("span", { class: "muted" }, `Total: ${money(total.cost)} · ${tokens(total.tokens)} tokens`)),
+    h("p", { class: "muted" }, "El coste sale del catálogo de Pi o del campo cost de los modelos de la cuenta; las cuentas gratuitas o de suscripción pueden mostrar $0 o un coste equivalente. Superar un límite de cuenta pasa al siguiente modelo de la cadena; agotar el presupuesto de un workspace detiene sus runs."),
+    h("h3", {}, "Por cuenta"),
+    h(
+      "table",
+      {},
+      h("tr", {}, ...["Cuenta", "Coste", "Tokens", "Respuestas"].map((t) => h("th", {}, t))),
+      r.accounts.map((a) =>
+        h(
+          "tr",
+          {},
+          h("td", {}, a.name, " ", a.paused ? h("span", { class: "badge" }, "en pausa") : "", a.known ? "" : h("span", { class: "badge" }, "ya no existe")),
+          h("td", {}, meter(a.spend.costUsd, a.limits?.monthlyUsd, money)),
+          h("td", {}, meter(a.spend.tokens, a.limits?.monthlyTokens, tokens)),
+          h("td", {}, `${a.spend.requests}${a.spend.errors ? ` (${a.spend.errors} errores)` : ""}`),
+        ),
+      ),
+    ),
+    h("p", { class: "muted" }, "Los límites de cuenta (limits.monthlyUsd, limits.monthlyTokens) se editan en Cuentas."),
+    h("h3", {}, "Por workspace"),
+    h("table", {}, h("tr", {}, ...["Workspace", "Coste", "Tokens", "Presupuesto mensual (vacío: sin límite)"].map((t) => h("th", {}, t))), r.workspaces.map(budgetRow)),
+  );
+}
+
 // --- Shell: token, workspaces, router ---
 
 function showLogin() {
@@ -625,6 +730,7 @@ async function route() {
     else if (screen === "workspace") await workspaceScreen(a);
     else if (screen === "skills") await skillsScreen(a, b);
     else if (screen === "accounts") await accountsScreen();
+    else if (screen === "usage") await usageScreen(a);
     else if (screen === "secrets") await secretsScreen();
     else location.hash = "#/chat";
   } catch (e) {

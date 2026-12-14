@@ -1,8 +1,8 @@
 import { Hono } from "hono";
 import { asc, desc, eq } from "drizzle-orm";
-import { findWorkspace, getHistory, openSession, SessionError, tables, type OpenSession } from "@harness/core";
+import { findWorkspace, getHistory, listApprovals, openSession, SessionError, tables, type OpenSession } from "@harness/core";
 import { streamSSE } from "hono/streaming";
-import { getLive, startChat } from "../live";
+import { announceApproval, getLive, startChat } from "../live";
 import { assertAllowHostsWithinScope, assertScopeWithin, normalizeAllowHosts, type SandboxConfig } from "@harness/sandbox";
 
 type RunBody = {
@@ -27,6 +27,7 @@ const SESSION_ERRORS: Record<string, 400 | 404 | 409> = {
   no_local_model_available: 409,
   local_only_downgrade: 409,
   vault_locked: 409,
+  budget_exceeded: 409,
   sandbox_requires_bash_tool: 400,
 };
 
@@ -96,6 +97,7 @@ runsRoute.get("/:id", (c) => {
     messages: db.select().from(tables.messages).where(eq(tables.messages.runId, id)).orderBy(asc(tables.messages.seq)).all(),
     toolCalls: db.select().from(tables.toolCalls).where(eq(tables.toolCalls.runId, id)).orderBy(asc(tables.toolCalls.startedAt)).all(),
     usageEvents: db.select().from(tables.usageEvents).where(eq(tables.usageEvents.runId, id)).orderBy(asc(tables.usageEvents.measuredAt)).all(),
+    approvals: listApprovals(db, { runId: id }),
   });
 });
 
@@ -158,6 +160,7 @@ runsRoute.post("/", async (c) => {
       agent: typeof body.agent === "string" && body.agent ? body.agent : undefined,
       confirmLocalOnlyOff: body.confirmLocalOnlyOff === true,
       sandbox,
+      onApprovalRequest: announceApproval,
       run: { title: typeof body.title === "string" ? body.title.trim() || null : null, parentRunId, targetScope },
     });
   } catch (error) {

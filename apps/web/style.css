@@ -76,3 +76,10 @@ details > summary { cursor: pointer; color: var(--muted); }
 .msg.tool { align-self: flex-start; font-size: 12px; color: var(--muted); border-style: dashed; }
 .msg.streaming { border-color: var(--accent); }
 @media (max-width: 800px) { .cols { grid-template-columns: 1fr; } }
+.meter { position: relative; min-width: 140px; height: 20px; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; background: var(--bg); }
+.meter > div { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--good) 35%, transparent); }
+.meter > div.near { background: color-mix(in srgb, var(--warn) 40%, transparent); }
+.meter > div.over { background: color-mix(in srgb, var(--bad) 40%, transparent); }
+.meter > span { position: relative; padding: 0 6px; font-size: 12px; line-height: 20px; white-space: nowrap; }
+input.num { width: 8em; }
+.msg.approval { align-self: stretch; border-color: var(--warn); border-width: 2px; }

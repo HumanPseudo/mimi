@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { desc } from "drizzle-orm";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
-import { captureEnvKeys, ConfigConflictError, ConfigError, ConfigInvalidError, getHistory, loadAccounts, tables, unlockVault } from "@harness/core";
+import { captureEnvKeys, expireStaleApprovals, ConfigConflictError, ConfigError, ConfigInvalidError, getHistory, loadAccounts, tables, unlockVault } from "@harness/core";
 import { closeAll } from "./live";
 import { configRoute, HttpError } from "./routes/config";
 import { runsRoute } from "./routes/runs";
@@ -17,6 +17,7 @@ try {
 } catch (error) {
   console.error(error instanceof ConfigError ? error.message : error);
 }
+expireStaleApprovals(getHistory()); // nobody can answer what a previous process left waiting
 process.env.PI_OFFLINE = "1"; // see apps/cli: Pi's startup network checks do not apply
 
 // D8: always a token. Without MIMI_API_TOKEN, a new one each start. It leaves

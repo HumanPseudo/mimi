@@ -3,6 +3,14 @@ import { basename } from "node:path";
 import {
   approveProposal,
   CONFIG_FILE_KINDS,
+  decideApproval,
+  getBudget,
+  listApprovals,
+  monthOf,
+  setBudget,
+  spendByAccount,
+  spendByWorkspace,
+  tables,
   createModelRuntime,
   credentialProblem,
   deleteConfigFile,
@@ -183,5 +191,69 @@ configRoute.post("/proposals/:name/:action{approve|reject}", async (c) => {
   } catch (error) {
     throw new HttpError(409, error instanceof Error ? error.message : String(error));
   }
+  return c.json({ ok: true });
+});
+
+// --- Spend, limits and budgets ---
+
+/** One month (`?month=2026-12`, default this one): spend per account against its limit, per workspace against its budget. */
+configRoute.get("/usage", (c) => {
+  const db = getHistory();
+  const ym = c.req.query("month");
+  if (ym && !/^\d{4}-\d{2}$/.test(ym)) throw new HttpError(400, "month_invalid");
+  const month = monthOf(ym);
+  const byAccount = spendByAccount(db, month);
+  const byWorkspace = spendByWorkspace(db, month);
+  let accounts: ReturnType<typeof loadAccounts> = {};
+  try {
+    accounts = loadAccounts();
+  } catch {
+    // spend is still worth showing with a broken accounts.json
+  }
+  const empty = { costUsd: 0, tokens: 0, requests: 0, errors: 0 };
+  const names = [...new Set([...Object.keys(accounts), ...Object.keys(byAccount)])].sort();
+  return c.json({
+    ok: true,
+    month: { from: month.from, to: month.to },
+    accounts: names.map((name) => ({
+      name,
+      known: Boolean(accounts[name]),
+      billing: accounts[name]?.billing ?? null,
+      paused: Boolean(accounts[name]?.paused),
+      limits: accounts[name]?.limits ?? null,
+      spend: byAccount[name] ?? empty,
+    })),
+    workspaces: db
+      .select()
+      .from(tables.workspaces)
+      .all()
+      .map((w) => ({ id: w.id, name: w.name, path: w.path, budget: getBudget(db, w.id), spend: byWorkspace[w.id] ?? empty })),
+  });
+});
+
+configRoute.put("/workspaces/:id/budget", async (c) => {
+  const ws = workspaceOf(c.req.param("id"));
+  const b = await body(c);
+  const num = (v: unknown) => (v === null || v === undefined || v === "" ? null : Number(v));
+  try {
+    setBudget(getHistory(), ws.id, { monthlyUsd: num(b.monthlyUsd), monthlyTokens: num(b.monthlyTokens) === null ? null : Math.floor(num(b.monthlyTokens)!) });
+  } catch {
+    throw new HttpError(400, "budget_invalid");
+  }
+  return c.json({ ok: true, budget: getBudget(getHistory(), ws.id) });
+});
+
+// --- Approvals asked from dashboard or API sessions ---
+
+configRoute.get("/approvals", (c) => {
+  const status = c.req.query("status");
+  if (status && !["pending", "approved", "denied", "expired"].includes(status)) throw new HttpError(400, "status_invalid");
+  return c.json({ ok: true, approvals: listApprovals(getHistory(), { status: status as any, runId: c.req.query("runId") }) });
+});
+
+configRoute.post("/approvals/:id", async (c) => {
+  const b = await body(c);
+  if (typeof b.approve !== "boolean") throw new HttpError(400, "approve_required");
+  if (!decideApproval(c.req.param("id"), b.approve)) throw new HttpError(409, "approval_not_pending");
   return c.json({ ok: true });
 });

@@ -38,7 +38,7 @@ export const openapi = {
   openapi: "3.1.0",
   info: {
     title: "Mimi Harness API",
-    version: "0.3.0",
+    version: "0.4.0",
     description:
       "Workspaces, file-based agents, auditable runs and the dashboard's configuration. Listens on 127.0.0.1 and always needs `Authorization: Bearer <token>`: MIMI_API_TOKEN, or the one printed at startup. See docs/api.md.",
   },
@@ -113,7 +113,7 @@ export const openapi = {
           201: ok("Run finished (wait=true)"),
           400: error("Invalid request", ["input_required", "workspace_required", "parent_workspace_mismatch", "target_scope_required", "sandbox_invalid", "config_invalid"]),
           404: error("Not found", ["workspace_not_registered", "parent_run_not_found", "agent_not_found"]),
-          409: error("Cannot route", ["no_model_available", "no_local_model_available", "agent_without_model", "local_only_downgrade", "vault_locked"]),
+          409: error("Cannot route", ["no_model_available", "no_local_model_available", "agent_without_model", "local_only_downgrade", "vault_locked", "budget_exceeded"]),
           502: ok("The model returned an error; the run is stored as failed"),
         },
       },
@@ -138,7 +138,7 @@ export const openapi = {
     },
     "/runs/{id}/events": {
       get: {
-        summary: "Server-sent events: status, thinking, text, message, tool_start, tool_end, output, closed",
+        summary: "Server-sent events: status, thinking, text, message, tool_start, tool_end, approval, output, closed",
         tags: ["runs"],
         parameters: [runId],
         responses: { 200: { description: "text/event-stream; one status event when the run is not live", content: { "text/event-stream": { schema: { type: "string" } } } } },
@@ -176,6 +176,43 @@ export const openapi = {
     "/skills": { get: { summary: "Skills (.pi/skills, ~/.mimi/steps) and the agent's pending proposals", tags: ["skills"], parameters: [workspaceQuery(true)], responses: { 200: ok("Skills") } } },
     "/skills/{name}/run": {
       post: { summary: "Run a skill's script with no model; 202 with runId, output through /runs/{id}/events", tags: ["skills"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { workspace: { type: "string" }, args: { type: "array", items: { type: "string" } } } } } } }, responses: { 202: ok("Started") } },
+    },
+    "/approvals": {
+      get: {
+        summary: "Tool calls held for approval, newest first",
+        tags: ["control"],
+        parameters: [
+          { name: "status", in: "query", schema: { type: "string", enum: ["pending", "approved", "denied", "expired"] } },
+          { name: "runId", in: "query", schema: { type: "string" } },
+        ],
+        responses: { 200: ok("Approvals") },
+      },
+    },
+    "/approvals/{id}": {
+      post: {
+        summary: "Approve or deny a held tool call",
+        tags: ["control"],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["approve"], properties: { approve: { type: "boolean" } } } } } },
+        responses: { 200: ok("Decided"), 409: error("Already decided or expired", ["approval_not_pending"]) },
+      },
+    },
+    "/usage": {
+      get: {
+        summary: "A month's spend per account (with limits) and per workspace (with budget)",
+        tags: ["control"],
+        parameters: [{ name: "month", in: "query", schema: { type: "string", example: "2026-12" } }],
+        responses: { 200: ok("Spend"), 400: error("Bad month", ["month_invalid"]) },
+      },
+    },
+    "/workspaces/{id}/budget": {
+      put: {
+        summary: "Set a workspace's monthly budget; null or empty is no limit, both empty removes it",
+        tags: ["control"],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { monthlyUsd: { type: ["number", "null"] }, monthlyTokens: { type: ["integer", "null"] } } } } } },
+        responses: { 200: ok("{ budget }"), 400: error("Invalid", ["budget_invalid"]) },
+      },
     },
     "/proposals/{name}/{action}": {
       post: { summary: "Approve (move to .pi/skills) or reject a proposal", tags: ["skills"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }, { name: "action", in: "path", required: true, schema: { type: "string", enum: ["approve", "reject"] } }], responses: { 200: ok("Done") } },
