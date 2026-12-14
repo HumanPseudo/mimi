@@ -6,7 +6,11 @@ export const accountsPath = () => join(mimiHome(), "accounts.json");
 export const modelsPath = () => join(mimiHome(), "models.json");
 
 export function loadAccounts(file = accountsPath()): AccountsFile {
-  const accounts = readJsonFile(file, AccountsFileSchema, {});
+  return checkAccounts(readJsonFile(file, AccountsFileSchema, {}), file);
+}
+
+/** Rules across accounts that the schema cannot express. */
+export function checkAccounts(accounts: AccountsFile, file = accountsPath()): AccountsFile {
   // Without baseUrl an account is Pi's built-in provider itself, and Pi keys
   // credentials by provider ID: two such accounts would share one key.
   const builtin = new Map<string, string>();

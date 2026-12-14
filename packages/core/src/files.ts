@@ -7,7 +7,7 @@ import type { z } from "zod";
 export const mimiHome = () => process.env.MIMI_HOME ?? join(homedir(), ".mimi");
 
 export class ConfigError extends Error {
-  constructor(readonly file: string, detail: string) {
+  constructor(readonly file: string, readonly detail: string) {
     super(`${file}: ${detail}`);
   }
 }

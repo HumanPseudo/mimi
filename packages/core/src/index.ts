@@ -9,3 +9,4 @@ export * from "./workspace";
 export * from "./middleware";
 export * from "./redact";
 export * from "./skills";
+export * from "./config-files";

@@ -51,7 +51,12 @@ export async function runSkill(opts: {
   workspace: Workspace;
   name: string;
   args: string[];
+  source?: "cli" | "api";
   onOutput?: (chunk: string) => void;
+  /** Called with the run id before the script starts. */
+  onStart?: (runId: string) => void;
+  /** Aborting kills the script; the run ends as cancelled. */
+  signal?: AbortSignal;
 }): Promise<{ runId: string; exitCode: number }> {
   const skill = findSkill(opts.name, opts.workspace.path);
   if (!skill) throw new Error(`skill_not_found:${opts.name}`);
@@ -63,14 +68,32 @@ export async function runSkill(opts: {
   const workspaceId = registerWorkspace(opts.db, opts.workspace);
   const runId = startRun(opts.db, {
     workspaceId,
-    source: "cli",
+    source: opts.source ?? "cli",
     title: `skill:${skill.name}`,
     input: opts.args.join(" "),
     metaJson: JSON.stringify({ skill: skill.name, script: skill.run, scope: skill.scope }),
   });
+  opts.onStart?.(runId);
   let output = "";
   const exitCode = await new Promise<number>((resolve) => {
-    const child = spawn(script, opts.args, { cwd: opts.workspace.path, env: { ...process.env, MIMI_SKILL_DIR: skill.dir }, stdio: ["inherit", "pipe", "pipe"] });
+    const child = spawn(script, opts.args, {
+      cwd: opts.workspace.path,
+      env: { ...process.env, MIMI_SKILL_DIR: skill.dir },
+      // Only the terminal has a stdin to give.
+      stdio: [opts.source === "api" ? "ignore" : "inherit", "pipe", "pipe"],
+      // Its own process group, so cancelling also stops what the script started.
+      detached: Boolean(opts.signal),
+    });
+    const kill = () => {
+      try {
+        process.kill(-child.pid!, "SIGTERM");
+      } catch {
+        // already gone
+      }
+    };
+    if (opts.signal?.aborted) kill();
+    opts.signal?.addEventListener("abort", kill, { once: true });
+    child.on("exit", () => opts.signal?.removeEventListener("abort", kill));
     const onData = (b: Buffer) => {
       const text = b.toString("utf8");
       output = (output + text).slice(-20000);
@@ -84,7 +107,8 @@ export async function runSkill(opts: {
     });
     child.on("close", (code) => resolve(code ?? 1));
   });
-  finishRun(opts.db, runId, { status: exitCode === 0 ? "done" : "failed", output: redactText(output), error: exitCode === 0 ? null : `exit ${exitCode}` });
+  const status = opts.signal?.aborted ? "cancelled" : exitCode === 0 ? "done" : "failed";
+  finishRun(opts.db, runId, { status, output: redactText(output), error: status === "failed" ? `exit ${exitCode}` : null });
   return { runId, exitCode };
 }
 

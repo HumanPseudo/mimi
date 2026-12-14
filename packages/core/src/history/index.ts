@@ -55,6 +55,11 @@ export function finishRun(db: History, runId: string, end: { status: "done" | "f
   db.update(schema.runs).set({ ...end, endedAt: new Date() }).where(eq(schema.runs.id, runId)).run();
 }
 
+/** A chat run that gets another message is running again. */
+export function reopenRun(db: History, runId: string) {
+  db.update(schema.runs).set({ status: "running", endedAt: null, error: null }).where(eq(schema.runs.id, runId)).run();
+}
+
 /** Whether the workspace's last run was localOnly: turning it off then needs a confirmation. */
 export function lastRunWasLocalOnly(db: History, workspaceId: string): boolean {
   const last = db

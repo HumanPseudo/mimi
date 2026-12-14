@@ -121,4 +121,20 @@ describe("skills", () => {
     expect(run.output).toContain("[secreto]");
     await expect(runSkill({ db, workspace: { path: ws, name: "w", config: {} }, name: "nada", args: [] })).rejects.toThrow("skill_not_found");
   });
+
+  test("cancelling stops the script and what it started", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "mimi-cancel-"));
+    const dir = join(ws, ".pi", "skills", "slow");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "SKILL.md"), "---\nname: slow\ndescription: Tarda\nmetadata:\n  run: run.sh\n---\n");
+    writeFileSync(join(dir, "run.sh"), "#!/bin/sh\necho empieza\nsleep 30\necho nunca\n");
+    chmodSync(join(dir, "run.sh"), 0o755);
+    const db = openHistory(":memory:");
+    const controller = new AbortController();
+    const started = Date.now();
+    const result = runSkill({ db, workspace: { path: ws, name: "w", config: {} }, name: "slow", args: [], source: "api", signal: controller.signal, onOutput: () => controller.abort() });
+    const { runId } = await result;
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(db.select().from(tables.runs).all()[0]).toMatchObject({ id: runId, status: "cancelled", source: "api" });
+  });
 });
