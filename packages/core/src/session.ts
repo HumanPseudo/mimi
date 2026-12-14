@@ -30,6 +30,8 @@ import { awaitApproval, type ApprovalRow } from "./approvals";
 import { DEFAULT_MIDDLEWARES, resolveMiddlewares } from "./middleware";
 import { addSecretValue } from "./redact";
 import { proposeSkillExtension } from "./skills";
+import { citation, hasRag, searchWorkspace, type EmbedAccess } from "./rag";
+import { Type } from "typebox";
 import { mimiHome } from "./files";
 import { finishRun, lastRunWasLocalOnly, logSecretAccess, openHistory, recordSession, registerWorkspace, startRun, type History } from "./history";
 import { pickRoute, type Route } from "./routing";
@@ -172,7 +174,8 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
       if (ctx.hasUI) ctx.ui.notify(`mimi: ${note}`, "warning");
     });
   };
-  const extensions = [limits, ...middlewares, proposeSkillExtension(), createCodemodeExtension(), createToolSearchExtension(), mcpExtension(agent), redactLast];
+  const rag = hasRag(workspace.path);
+  const extensions = [limits, ...middlewares, proposeSkillExtension(), ...(rag ? [ragExtension(workspace, localOnly, () => currentRun)] : []), createCodemodeExtension(), createToolSearchExtension(), mcpExtension(agent), redactLast];
 
   const agentDir = getAgentDir();
   const trusted = await resolveTrust(workspace.path, agentDir, opts.askTrust);
@@ -213,7 +216,8 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
             ],
           }
         : agent.tools
-          ? { tools: agent.tools }
+          ? // An allowlist would also switch off mimi's own tools and the ones MCP needs.
+            { tools: [...agent.tools, "propose_skill", "tool_search", "codemode", ...(rag ? ["search"] : [])] }
           : {}),
     });
 
@@ -323,6 +327,71 @@ export async function deliverKeys(modelRuntime: ModelRuntime, accounts: Accounts
       await modelRuntime.setRuntimeApiKey(provider, key);
     }
   }
+}
+
+/**
+ * Endpoint and key for an account's /embeddings (RAG). The key stays in this
+ * process, like the ones handed to Pi. `pi-login` accounts have no API key.
+ */
+export function embedAccess(passphrase?: () => Promise<string>): EmbedAccess {
+  return async (name) => {
+    const accounts = loadAccounts();
+    const account = accounts[name];
+    if (!account) throw new Error(`cuenta de embeddings desconocida: ${name}`);
+    if (account.paused) throw new Error(`la cuenta ${name} está en pausa`);
+    let baseUrl = account.baseUrl;
+    if (!baseUrl) {
+      const runtime = await createModelRuntime(accounts);
+      baseUrl = runtime.getAllModels(account.provider)[0]?.baseUrl;
+      if (!baseUrl) throw new Error(`Pi no conoce el endpoint de ${account.provider}; da baseUrl a la cuenta ${name}`);
+    }
+    const { kind, ref } = authParts(account);
+    let key: string | null = null;
+    if (kind === "env") {
+      captureEnvKeys(accounts);
+      key = envKeys.get(ref) ?? null;
+      if (!key) throw new Error(`falta la variable ${ref}`);
+    } else if (kind === "secret") {
+      if (!vault) {
+        if (!passphrase) throw new Error("vault_locked");
+        await unlockVault(await passphrase());
+      }
+      key = await vault!.get(ref);
+    } else if (kind === "pi-login") throw new Error(`${name} usa pi-login, que no sirve para embeddings`);
+    if (key) addSecretValue(key);
+    return { account, baseUrl, key };
+  };
+}
+
+/** The `search` tool over the folder's index (.mimi/rag.json). */
+function ragExtension(workspace: Workspace, localOnly: boolean, runId: () => string): ExtensionFactory {
+  return (pi) => {
+    pi.registerTool({
+      name: "search",
+      label: "Search documents",
+      description:
+        "Search this project's indexed documents (the sources of .mimi/rag.json: papers, PDFs, notes, transcripts). " +
+        "Returns the most relevant passages, each with its file and page. Use it before answering questions about the documents, " +
+        "and cite every passage you rely on as (file, p. N).",
+      parameters: Type.Object({
+        query: Type.String({ description: "What to look for, in the documents' language" }),
+        topK: Type.Optional(Type.Number({ description: "How many passages (default from rag.json)" })),
+      }),
+      async execute(_id, params) {
+        const text = (t: string, isError = false) => ({ content: [{ type: "text" as const, text: t }], details: {}, ...(isError ? { isError } : {}) });
+        try {
+          const r = await searchWorkspace({ history: getHistory(), workspace, query: params.query, topK: params.topK, localOnly, access: embedAccess(), runId: runId() || null });
+          const note = r.note ? `\n\n(${r.note})` : "";
+          if (!r.hits.length) return text(`Sin resultados para "${params.query}".${note}`);
+          return text(r.hits.map((h, i) => `[${i + 1}] ${citation(h)}\n${h.text}`).join("\n\n---\n\n") + note);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (message === "rag_not_indexed") return text("Esta carpeta aún no tiene índice. Pide al usuario que ejecute: mimi index", true);
+          return text(`No se pudo buscar: ${message}`, true);
+        }
+      },
+    });
+  };
 }
 
 /** Local endpoints (Ollama, llama.cpp) are often just off: ask them before routing to them. */

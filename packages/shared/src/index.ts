@@ -87,6 +87,47 @@ export const WorkspaceConfigSchema = z
   })
   .strict();
 
+/**
+ * .mimi/rag.json: which files of the folder the agent can search, and how.
+ * Every step is chosen here; switching grep → hybrid is an edit, not code.
+ */
+export const RagConfigSchema = z
+  .object({
+    /** Globs from the folder; `!` excludes. Hidden folders and node_modules are never read. */
+    sources: z.array(z.string().min(1)).min(1),
+    /** Extension → "text", "pdftotext" or the name of a skill whose script prints the text (\f between pages). */
+    extract: z.record(z.string().regex(/^[a-z0-9]+$/), z.string().min(1)).optional(),
+    chunk: z
+      .object({
+        strategy: z.enum(["markdown-headings", "page", "fixed"]).default("markdown-headings"),
+        maxTokens: z.number().int().min(50).max(8000).default(800),
+        overlap: z.number().int().min(0).default(100),
+      })
+      .strict()
+      .default({}),
+    /** Any account with an OpenAI-compatible /embeddings endpoint. In a localOnly folder it must be local. */
+    embed: z
+      .object({
+        account: NameSchema,
+        model: z.string().min(1),
+        /** Send input_type passage/query (asymmetric models such as NVIDIA's). */
+        inputType: z.boolean().optional(),
+        batchSize: z.number().int().min(1).max(256).default(32),
+      })
+      .strict()
+      .optional(),
+    retrieve: z
+      .object({ mode: z.enum(["grep", "vector", "hybrid"]).default("grep"), topK: z.number().int().min(1).max(50).default(8) })
+      .strict()
+      .default({}),
+    /** The agent gets a `search` tool. */
+    inject: z.literal("tool").default("tool"),
+    store: z.literal("sqlite").optional(),
+  })
+  .strict()
+  .refine((c) => c.retrieve.mode === "grep" || c.embed, { message: "retrieve.mode vector o hybrid necesita embed", path: ["retrieve", "mode"] });
+
+export type RagConfig = z.infer<typeof RagConfigSchema>;
 export type AuthRef = z.infer<typeof AuthRefSchema>;
 export type Account = z.infer<typeof AccountSchema>;
 export type AccountsFile = z.infer<typeof AccountsFileSchema>;

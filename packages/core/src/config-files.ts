@@ -5,7 +5,7 @@ import { join, relative, sep } from "node:path";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 // Not in the package's "exports"; see session.ts.
 import { loadMcpConfig } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/config.js";
-import { AccountsFileSchema, AgentFrontmatterSchema, NameSchema, WorkspaceConfigSchema } from "@harness/shared";
+import { AccountsFileSchema, AgentFrontmatterSchema, NameSchema, RagConfigSchema, WorkspaceConfigSchema } from "@harness/shared";
 import type { z } from "zod";
 import { accountsPath, checkAccounts } from "./accounts";
 import { ConfigError, mimiHome, writeFileAtomic } from "./files";
@@ -16,7 +16,7 @@ import { resolveMiddlewares } from "./middleware";
  * editor use: reads return a hash, writes need it (optimistic locking), and the
  * previous content is kept in a .history folder to undo from the web.
  */
-export const CONFIG_FILE_KINDS = ["accounts", "agent", "workspace-config", "agents-md", "notes", "mcp", "skill"] as const;
+export const CONFIG_FILE_KINDS = ["accounts", "agent", "workspace-config", "agents-md", "notes", "mcp", "skill", "rag"] as const;
 export type ConfigFileKind = (typeof CONFIG_FILE_KINDS)[number];
 export type ConfigFileRef = {
   kind: ConfigFileKind;
@@ -73,6 +73,8 @@ function locate(ref: ConfigFileRef): { path: string; root: string; historyDir: s
       return { ...ws(), path: join(ws().root, ".mimi", "notes.md") };
     case "mcp":
       return { ...ws(), path: join(ws().root, ".pi", "mcp.json") };
+    case "rag":
+      return { ...ws(), path: join(ws().root, ".mimi", "rag.json") };
     default:
       throw new Error(`config_kind_unknown:${(ref as ConfigFileRef).kind}`);
   }
@@ -118,6 +120,9 @@ async function validate(kind: ConfigFileKind, content: string, path: string) {
     } catch (error) {
       throw new ConfigInvalidError(error instanceof Error ? error.message : String(error));
     }
+  } else if (kind === "rag") {
+    const parsed = RagConfigSchema.safeParse(parseJson(content));
+    if (!parsed.success) throw new ConfigInvalidError(issues(parsed.error));
   } else if (kind === "skill") {
     const fm = frontmatterOf(content);
     if (typeof fm.description !== "string" || !fm.description.trim()) throw new ConfigInvalidError("description: requerido");
