@@ -68,7 +68,7 @@ listing prompt. Response:
 
 ## `GET /runs`
 
-Returns the 50 most recent runs, newest first.
+Returns the 50 most recent runs, newest first. `?project=<name>` filters by project.
 
 ```json
 { "ok": true, "runs": [{ "id": "run_...", "status": "done", "routingReason": "..." }] }
@@ -170,11 +170,13 @@ execution, so failures are still auditable.
 
 | Field | Required | Notes |
 | --- | --- | --- |
-| `agentId` | yes | Must exist and be `active` |
+| `project` | no | Folder under `MIMI_PROJECTS_ROOT`; sets the working directory and loads its `AGENTS.md` and `.mimi/config.json` |
+| `agentId` | yes, unless the project config sets it | Must exist and be `active` |
 | `input` | yes | Trimmed, max 20,000 characters |
-| `taskScope` | no | Defaults to `default`; drives model routing |
+| `taskScope` | no | Defaults to the project's `defaultTaskScope`, then `default`; drives model routing |
 | `targetScope` | with `sandbox` | String or string array; stored on the run |
-| `parentRunId` | no | Must reference an existing run |
+| `parentRunId` | no | Must reference an existing run. The child inherits the parent's `project`; a different one is rejected |
+| `confirmLocalOnlyOff` | no | Required when the project's last run was `localOnly` and its config no longer is |
 | `sandbox` | no | `null`/`false` disables the microVM |
 | `sandbox.image` | no | Defaults to `MIMI_SANDBOX_IMAGE` or `mi-lab-tools:latest` |
 | `sandbox.allowHosts` | yes, with `sandbox` | Non-empty; wildcards restricted |
@@ -204,7 +206,16 @@ execution, so failures are still auditable.
 
 | Status | Error | Cause |
 | --- | --- | --- |
-| 400 | `agentId_required` | Missing or empty `agentId` |
+| 400 | `agentId_required` | Missing or empty `agentId` (and no project default) |
+| 400 | `project_invalid` | Name is not a single folder name (no `/`, no leading `.`) |
+| 400 | `project_config_invalid` | `.mimi/config.json` is not valid JSON or has wrong types |
+| 400 | `projects_root_not_configured` | `MIMI_PROJECTS_ROOT` is unset |
+| 400 | `sandbox_with_project_unsupported` | `sandbox` and `project` together |
+| 404 | `project_not_found` | No such folder under the root |
+| 409 | `project_local_only_no_local_model` | `localOnly` project and the agent has no local route |
+| 409 | `project_local_only_downgrade` | Config dropped `localOnly` after a `localOnly` run; resend with `confirmLocalOnlyOff: true` |
+| 400 | `parent_project_mismatch` | `project` differs from the parent run's project |
+| 500 | `project_unreadable` | The project folder exists but cannot be read (detail is logged server-side) |
 | 400 | `input_required` | Missing or empty `input` |
 | 413 | `input_too_large` | More than 20,000 characters |
 | 400 | `target_scope_required` | `sandbox` supplied without `targetScope` |

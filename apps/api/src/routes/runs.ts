@@ -4,6 +4,7 @@ import { db } from "../db";
 import { runs, messages, toolCalls, usageEvents, runState } from "../db/schema";
 import { makeId } from "../lib/ids";
 import { pickModelPolicy, resolveAgent, toPublicPolicy } from "../lib/agent-runtime";
+import { PROJECT_NOTES_INSTRUCTION, resolveProject, type Project } from "../lib/projects";
 import {
   assertAllowHostsWithinScope,
   createHarnessSession,
@@ -31,6 +32,9 @@ type RunBody = {
   title?: string;
   targetScope?: unknown;
   parentRunId?: string;
+  project?: string;
+  /** Required to run a project whose last run was localOnly after its config dropped localOnly. */
+  confirmLocalOnlyOff?: boolean;
   sandbox?: SandboxBody | null;
 };
 
@@ -119,6 +123,14 @@ async function collectChainRuns(rootId: string, limit = 50): Promise<Array<typeo
   });
 }
 
+function wasLocalOnly(metaJson: string | null | undefined): boolean {
+  try {
+    return JSON.parse(metaJson ?? "null")?.project?.localOnly === true;
+  } catch {
+    return false;
+  }
+}
+
 function safeJson(value: unknown): string {
   try {
     return JSON.stringify(value);
@@ -150,7 +162,13 @@ function extractTextContent(content: unknown): string {
 export const runsRoute = new Hono();
 
 runsRoute.get("/", async (c) => {
-  const rows = await db.select().from(runs).orderBy(desc(runs.startedAt)).limit(50);
+  const project = c.req.query("project");
+  const rows = await db
+    .select()
+    .from(runs)
+    .where(project ? eq(runs.project, project) : undefined)
+    .orderBy(desc(runs.startedAt))
+    .limit(50);
   return c.json({ ok: true, runs: rows });
 });
 
@@ -207,13 +225,59 @@ runsRoute.get("/:id", async (c) => {
 
 runsRoute.post("/", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as RunBody;
-  const agentId = typeof body.agentId === "string" ? body.agentId : "";
-  const input = typeof body.input === "string" ? body.input.trim() : "";
-  const taskScope = typeof body.taskScope === "string" && body.taskScope.trim() ? body.taskScope.trim() : "default";
-  const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : null;
-  const targetScope = parseTargetScope(body.targetScope);
   const parentRunId =
     typeof body.parentRunId === "string" && body.parentRunId.trim() ? body.parentRunId.trim() : null;
+
+  const parent = parentRunId ? await db.query.runs.findFirst({ where: eq(runs.id, parentRunId) }) : null;
+  if (parentRunId && !parent) return c.json({ ok: false, error: "parent_run_not_found" }, 404);
+
+  // A chained run stays in its parent's project, so it keeps the same folder
+  // and the same localOnly policy.
+  const requestedProject = typeof body.project === "string" && body.project.trim() ? body.project.trim() : null;
+  if (parent?.project && requestedProject && requestedProject !== parent.project) {
+    return c.json({ ok: false, error: "parent_project_mismatch" }, 400);
+  }
+  const projectName = requestedProject ?? parent?.project ?? null;
+
+  let project: Project | null = null;
+  if (projectName) {
+    try {
+      project = resolveProject(projectName);
+    } catch (error) {
+      const code = error instanceof Error ? error.message : String(error);
+      if (/^projects?_/.test(code)) {
+        return c.json({ ok: false, error: code }, code === "project_not_found" ? 404 : 400);
+      }
+      console.error("resolveProject failed", error); // fs errors carry host paths: keep them server-side
+      return c.json({ ok: false, error: "project_unreadable" }, 500);
+    }
+  }
+
+  // .mimi/config.json lives where the agent can write. Turning localOnly off
+  // after a localOnly run therefore needs an explicit confirmation from the caller.
+  // ponytail: this guards against the agent editing the file, not against a
+  // caller with API access; that needs the token from the plan (D8).
+  if (project && !project.config.localOnly && body.confirmLocalOnlyOff !== true) {
+    const [last] = await db
+      .select({ metaJson: runs.metaJson })
+      .from(runs)
+      .where(eq(runs.project, project.name))
+      .orderBy(desc(runs.startedAt))
+      .limit(1);
+    if (wasLocalOnly(last?.metaJson)) {
+      return c.json({ ok: false, error: "project_local_only_downgrade" }, 409);
+    }
+  }
+
+  // Request fields win; the project's .mimi/config.json supplies defaults.
+  const agentId = typeof body.agentId === "string" && body.agentId ? body.agentId : (project?.config.agentId ?? "");
+  const input = typeof body.input === "string" ? body.input.trim() : "";
+  const taskScope =
+    typeof body.taskScope === "string" && body.taskScope.trim()
+      ? body.taskScope.trim()
+      : (project?.config.defaultTaskScope ?? "default");
+  const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : null;
+  const targetScope = parseTargetScope(body.targetScope);
 
   if (!agentId) return c.json({ ok: false, error: "agentId_required" }, 400);
   if (!input) return c.json({ ok: false, error: "input_required" }, 400);
@@ -226,16 +290,22 @@ runsRoute.post("/", async (c) => {
     return c.json({ ok: false, error: error instanceof Error ? error.message : String(error) }, 400);
   }
 
-  if (parentRunId) {
-    const parent = await db.query.runs.findFirst({ where: eq(runs.id, parentRunId) });
-    if (!parent) return c.json({ ok: false, error: "parent_run_not_found" }, 404);
-  }
+  // ponytail: project files are not mounted in the microVM yet; refuse the mix.
+  if (sandbox && project) return c.json({ ok: false, error: "sandbox_with_project_unsupported" }, 400);
 
   const resolved = await resolveAgent(agentId);
   if (!resolved) return c.json({ ok: false, error: "agent_not_found" }, 404);
   if (resolved.agent.status !== "active") return c.json({ ok: false, error: "agent_not_active" }, 409);
 
-  const { policy, reason } = pickModelPolicy(resolved.routing, taskScope);
+  // localOnly projects never reach a cloud provider, and never fall through to
+  // Pi's default model (which may be a cloud one) when no local route exists.
+  const routing = project?.config.localOnly
+    ? resolved.routing.filter((p) => p.providerKind === "local")
+    : resolved.routing;
+  const { policy, reason } = pickModelPolicy(routing, taskScope);
+  if (project?.config.localOnly && !policy) {
+    return c.json({ ok: false, error: "project_local_only_no_local_model" }, 409);
+  }
   const allowedTools = resolved.tools.filter((t) => t.enabled).map((t) => t.name);
 
   if (sandbox && !allowedTools.includes("bash")) {
@@ -253,6 +323,7 @@ runsRoute.post("/", async (c) => {
     selectedPolicyId: policy?.id ?? null,
     targetScope,
     parentRunId,
+    project: project ? { name: project.name, path: project.path, localOnly: project.config.localOnly ?? false } : null,
     sandbox: sandbox
       ? {
           image: sandbox.image,
@@ -278,6 +349,7 @@ runsRoute.post("/", async (c) => {
     routingReason: reason,
     targetScope,
     parentRunId,
+    project: project?.name ?? null,
     startedAt,
     metaJson: safeJson(runMeta),
   });
@@ -306,7 +378,10 @@ runsRoute.post("/", async (c) => {
   try {
     session = await createHarnessSession({
       allowedTools,
-      systemPrompt: resolved.effective.systemPrompt,
+      systemPrompt: project
+        ? `${resolved.effective.systemPrompt ?? ""}\n${PROJECT_NOTES_INSTRUCTION}`.trim()
+        : resolved.effective.systemPrompt,
+      cwd: project?.path ?? null,
       model: policy
         ? {
             providerName: policy.providerName,

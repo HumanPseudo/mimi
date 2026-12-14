@@ -23,6 +23,7 @@ export const runs = sqliteTable(
     routingReason: text("routing_reason"),
     targetScope: text("target_scope"),
     parentRunId: text("parent_run_id"),
+    project: text("project"), // folder name under MIMI_PROJECTS_ROOT
     startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
     endedAt: integer("ended_at", { mode: "timestamp_ms" }),
     error: text("error"),
@@ -32,5 +33,6 @@ export const runs = sqliteTable(
     index("runs_agent_started_idx").on(table.agentId, table.startedAt),
     index("runs_status_idx").on(table.status),
     index("runs_parent_run_id_idx").on(table.parentRunId),
+    index("runs_project_started_idx").on(table.project, table.startedAt),
   ],
 );

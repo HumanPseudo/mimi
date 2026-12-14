@@ -63,7 +63,7 @@ CONFIRM_RESET=1 bun run --cwd apps/api db:reset
 - `GET /` — health text.
 - `GET /agents/tree` — role → agents hierarchy (read-only). Includes agent id/status/maxSteps, role config, effective config (agent override or role default), model routing (provider/account/model, task scope/priority/mode), and effective tools (agent overrides or inherited role tools). Secret refs (`auth_ref`) are never returned.
 - `POST /test-session` — runs a test Pi session for a role (`{ "roleId"?: string }`).
-- `GET /runs` — recent runs.
+- `GET /runs` — recent runs (`?project=<name>` to filter).
 - `GET /runs/:id` — one run with messages, tool calls, usage, and state.
 - `GET /runs/:id/chain` — planner → executor → reviewer chain from any member.
 - `POST /runs` — create and execute a run, optionally inside a Matchlock sandbox.
@@ -75,6 +75,18 @@ Example:
 ```bash
 curl http://localhost:7777/agents/tree
 ```
+
+## Projects
+
+Point the harness at any folder: set `MIMI_PROJECTS_ROOT`, put (or symlink) each
+project under it, and pass `"project": "<folder>"` to `POST /runs`.
+
+- The agent works with the project folder as its working directory, and Pi loads its `AGENTS.md`.
+- `AGENTS.md` is yours. The agent is told to write its notes to `.mimi/notes.md`; promote what is useful.
+- Optional `.mimi/config.json`: `{ "agentId": "agent_dev", "defaultTaskScope": "claude", "localOnly": true }`.
+  With `localOnly`, only `local` providers can serve the run (409 if the agent has none).
+- Runs ignore your personal Pi extensions and skills; only the project's own skills load. Auth still comes from Pi.
+- A project is organisation, not isolation: host `bash`/`edit` can leave the folder. `sandbox` with `project` is rejected for now.
 
 ## Sandboxed lab work
 

@@ -1,3 +1,4 @@
+import { sep } from "node:path";
 import {
   createAgentSession,
   createBashToolDefinition,
@@ -92,7 +93,10 @@ export async function createHarnessSession(roleConfig: {
   systemPrompt?: string | null;
   model?: HarnessModelConfig | null;
   sandbox?: SandboxConfig | null;
+  /** Project folder for tools and AGENTS.md discovery. Default: process.cwd() */
+  cwd?: string | null;
 }): Promise<HarnessSession> {
+  const cwd = roleConfig.cwd ?? process.cwd();
   // ponytail: Anthropic is used exactly as Pi has it configured (catalog model +
   // Pi's own credentials). The harness passes no key for it.
   const anthropic = roleConfig.model ? providerIdFor(roleConfig.model) === "anthropic" : false;
@@ -140,8 +144,16 @@ export async function createHarnessSession(roleConfig: {
 
   try {
     const loader = new DefaultResourceLoader({
-      cwd: process.cwd(),
+      cwd,
       agentDir: getAgentDir(),
+      // Runs must not depend on the user's interactive Pi setup (extensions,
+      // MCP servers). Auth still comes from agentDir/auth.json via ModelRuntime.
+      noExtensions: true,
+      // Same for skills: keep only the project's own (e.g. <project>/.pi/skills).
+      skillsOverride: (base) => ({
+        ...base,
+        skills: base.skills.filter((skill) => skill.filePath.startsWith(cwd + sep)),
+      }),
       systemPromptOverride: () => roleConfig.systemPrompt ?? "",
     });
     await loader.reload();
@@ -156,6 +168,7 @@ export async function createHarnessSession(roleConfig: {
       : [];
 
     const { session } = await createAgentSession({
+      cwd,
       sessionManager: SessionManager.inMemory(),
       tools: allowedTools,
       resourceLoader: loader,
