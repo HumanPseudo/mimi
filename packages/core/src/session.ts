@@ -30,7 +30,8 @@ import { awaitApproval, type ApprovalRow } from "./approvals";
 import { DEFAULT_MIDDLEWARES, resolveMiddlewares } from "./middleware";
 import { addSecretValue } from "./redact";
 import { proposeSkillExtension } from "./skills";
-import { citation, hasRag, searchWorkspace, type EmbedAccess } from "./rag";
+import { contextExtension, type ReviewModel } from "./context/extension";
+import { citation, hasRag, indexWorkspace, loadRagConfig, ragStale, searchWorkspace, type EmbedAccess } from "./rag";
 import { Type } from "typebox";
 import { mimiHome } from "./files";
 import { finishRun, lastRunWasLocalOnly, logSecretAccess, openHistory, recordSession, registerWorkspace, startRun, type History } from "./history";
@@ -219,8 +220,23 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
       if (!next.ok) stop(`ninguna cuenta disponible: ${next.skipped.map((s) => `${s.ref}: ${s.why}`).join("; ")}`);
     });
   };
+  // /init drafts are reviewed once by the `reviewer` agent's model (a local one under localOnly).
+  const reviewerAgent = agent.name === "reviewer" ? null : loadAgent("reviewer", workspace.path);
+  const reviewerRef = reviewerAgent?.model;
+  const reviewerAccount = reviewerRef ? reviewerRef.slice(0, reviewerRef.indexOf("/")) : null;
+  if (reviewerAccount && accounts[reviewerAccount] && (!localOnly || isLocalAccount(accounts[reviewerAccount]))) {
+    await deliverKeys(modelRuntime, accounts, [reviewerAccount]);
+  }
+  const review = (): ReviewModel | null => {
+    if (!reviewerRef || !reviewerAccount) return null;
+    const account = accounts[reviewerAccount];
+    if (!account || account.paused || (localOnly && !isLocalAccount(account)) || down.has(reviewerAccount)) return null;
+    const model = modelRuntime.getModel(account.baseUrl ? reviewerAccount : account.provider, reviewerRef.slice(reviewerAccount.length + 1));
+    return model ? { model, label: reviewerRef } : null;
+  };
+  const context = contextExtension({ exclude: workspace.config.exclude ?? [], review });
   const rag = hasRag(workspace.path);
-  const extensions = [limits, ...middlewares, proposeSkillExtension(), ...(rag ? [ragExtension(workspace, localOnly, () => currentRun)] : []), createCodemodeExtension(), createToolSearchExtension(), mcpExtension(agent), redactLast];
+  const extensions = [limits, ...middlewares, proposeSkillExtension(), context, ...(rag ? [ragExtension(workspace, localOnly, () => currentRun)] : []), createCodemodeExtension(), createToolSearchExtension(), mcpExtension(agent), redactLast];
 
   const agentDir = getAgentDir();
   const trusted = await resolveTrust(workspace.path, agentDir, opts.askTrust);
@@ -433,6 +449,34 @@ export function embedAccess(passphrase?: () => Promise<string>): EmbedAccess {
 /** The `search` tool over the folder's index (.mimi/rag.json). */
 function ragExtension(workspace: Workspace, localOnly: boolean, runId: () => string): ExtensionFactory {
   return (pi) => {
+    // Input RAG: fresh index, then the prompt's passages go in before the run starts.
+    pi.on("before_agent_start", async (event, ctx) => {
+      const config = loadRagConfig(workspace.path);
+      if (config.autoIndex && ragStale(workspace.path, workspace.config.exclude)) {
+        try {
+          const r = await indexWorkspace({ history: getHistory(), workspace, access: embedAccess(), source: "cli" });
+          if (ctx.hasUI && (r.stats.added || r.stats.updated || r.stats.removed)) ctx.ui.notify(`mimi: índice al día (${r.stats.added} nuevos, ${r.stats.updated} cambiados, ${r.stats.removed} quitados)`, "info");
+        } catch (error) {
+          if (ctx.hasUI) ctx.ui.notify(`mimi: no se pudo reindexar: ${error instanceof Error ? error.message : error}`, "warning");
+        }
+      }
+      if (config.inject !== "context" || event.messageType !== "user" || !event.prompt?.trim() || event.prompt.startsWith("/")) return;
+      try {
+        const r = await searchWorkspace({ history: getHistory(), workspace, query: event.prompt, localOnly, access: embedAccess(), runId: runId() || null });
+        if (!r.hits.length) return;
+        return {
+          message: {
+            customType: "mimi-rag",
+            display: false,
+            content:
+              "Pasajes de los documentos de este proyecto que pueden servir para la petición (búsqueda automática; cítalos como (archivo, p. N) si los usas, e ignóralos si no vienen al caso):\n\n" +
+              r.hits.map((h, i) => `[${i + 1}] ${citation(h)}\n${h.text}`).join("\n\n---\n\n"),
+          },
+        };
+      } catch {
+        return; // no index yet: the search tool says so when the agent asks
+      }
+    });
     pi.registerTool({
       name: "search",
       label: "Search documents",

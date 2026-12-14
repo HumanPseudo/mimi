@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { initTheme, InteractiveMode, runPrintMode } from "@earendil-works/pi-coding-agent";
 import {
@@ -40,6 +40,11 @@ import {
   embedAccess,
   citation,
   hasRag,
+  buildInventory,
+  checkContext,
+  readContextProposal,
+  approveContextProposal,
+  rejectContextProposal,
 } from "@harness/core";
 import { AccountSchema, NameSchema, type Account } from "@harness/shared";
 import { desc, eq } from "drizzle-orm";
@@ -60,6 +65,8 @@ const HELP = `mimi: agentes por carpeta
 
   mimi [--agent <nombre>] [-p <prompt>]     abre la TUI (o responde una vez con -p)
   mimi dashboard [--port <n>]               abre el dashboard en esta carpeta (cuentas, modelos, chat)
+  mimi init [lab|dev|audio]                 prepara el contexto de IA de la carpeta (como /init en la TUI)
+  mimi context check | show | approve | reject  verifica el contexto, o revisa la propuesta de /init
   mimi agents                               agentes de esta carpeta y globales
   mimi runs                                 últimos runs de esta carpeta
   mimi account list | check [<n>] [--ping]
@@ -140,6 +147,9 @@ async function main() {
   const [cmd, sub, name] = positionals;
   if (flags.help) return console.log(HELP);
   if (!cmd) return session();
+  // `mimi init`: the TUI (or -p) starting with /init, which drafts in the open.
+  if (cmd === "init") return session(`/init ${sub ?? ""}`.trim());
+  if (cmd === "context") return context(sub);
   if (cmd === "dashboard") return dashboard(cwd, flags.port);
   if (cmd === "agents") return agents();
   if (cmd === "runs") return runs();
@@ -154,7 +164,7 @@ async function main() {
   fail(`orden desconocida: ${cmd}\n\n${HELP}`);
 }
 
-async function session() {
+async function session(initial?: string) {
   let s;
   try {
     s = await openSession({
@@ -189,8 +199,9 @@ async function session() {
   process.once("SIGTERM", () => process.exit(143));
   console.error(`mimi · ${s.workspace.name} · agente ${s.agent.name} · ${s.routingReason}${s.localOnly ? " · localOnly" : ""}`);
 
-  if (flags.print !== undefined) {
-    let code = await runPrintMode(s.runtime, { mode: "text", initialMessage: flags.print });
+  // Without a terminal, /init leaves its proposal for `mimi context approve`.
+  if (flags.print !== undefined || (initial && !process.stdin.isTTY)) {
+    let code = await runPrintMode(s.runtime, { mode: "text", initialMessage: initial ?? flags.print });
     const stop = s.limitStop();
     if (stop) {
       console.error(`mimi: ${stop}`);
@@ -201,7 +212,37 @@ async function session() {
     process.exit(code);
   }
   initTheme(s.runtime.services.settingsManager.getTheme(), true);
-  await new InteractiveMode(s.runtime, { startupDiagnostics: s.runtime.takeUnreportedDiagnostics() }).run();
+  await new InteractiveMode(s.runtime, { startupDiagnostics: s.runtime.takeUnreportedDiagnostics(), initialMessage: initial }).run();
+}
+
+function context(sub?: string) {
+  if (!sub || sub === "check") {
+    const inv = buildInventory(cwd);
+    if (!inv.loaded) fail("esta carpeta no tiene contexto de IA: prepáralo con mimi init");
+    const r = checkContext(cwd, readFileSync(`${cwd}/${inv.loaded}`, "utf8"), inv);
+    console.log(`${inv.loaded}: ${r.citations} citas verificadas${r.ok ? ", sin problemas" : ""}`);
+    for (const p of r.problems) console.log(`  problema: ${p}`);
+    for (const n of r.notes) console.log(`  aviso: ${n}`);
+    if (!r.ok) process.exit(1);
+    return;
+  }
+  const p = readContextProposal(cwd);
+  if (sub === "show") {
+    if (!p) return console.log("(sin propuesta de contexto; créala con mimi init)");
+    console.log(`${p.mode === "append" ? "Añadir al final de" : "Crear"} ${p.target} · ${p.createdAt}`);
+    for (const f of p.template) console.log(`  ${f.exists ? "ya existe" : "nuevo    "}  ${f.path}  (${f.why})`);
+    if (p.check) console.log(`Verificación: ${p.check.citations} citas${p.check.problems.length ? `; problemas: ${p.check.problems.join("; ")}` : ""}${p.check.notes.length ? `; avisos: ${p.check.notes.join("; ")}` : ""}`);
+    if (p.review) console.log(`Revisión:\n${p.review}`);
+    if (p.text) console.log(`\n${p.text}`);
+    return;
+  }
+  if (!p) fail("no hay propuesta de contexto en esta carpeta");
+  if (sub === "approve") return console.log(`Escrito: ${approveContextProposal(cwd).join(", ") || "(nada nuevo)"}`);
+  if (sub === "reject") {
+    rejectContextProposal(cwd);
+    return console.log("Propuesta descartada.");
+  }
+  fail("uso: mimi context check | show | approve | reject");
 }
 
 async function run(name: string, args: string[]) {

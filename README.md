@@ -64,6 +64,45 @@ mimi index                             # index the documents of .mimi/rag.json (
 mimi search "garzas 2022"              # what the agent's `search` tool would find
 ```
 
+## Folder context (`/init`)
+
+What the agent knows about a folder when it starts is the context file Pi loads
+(the first of `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`) plus those of the
+folders above. `/init` in the TUI (or `mimi init`, or Contexto → Lanzar /init in
+the dashboard) prepares it, one folder at a time:
+
+1. **Inventory, no model:** files (what git tracks, or a walk of the tree),
+   manifests and their commands, git origin (your commits or someone else's),
+   the context in place and the inherited one, documents, Reaper projects
+   (tempo, tracks, FX from the `.RPP`; audio is never read) and the files that
+   must not be opened: keys, `.env`, personal documents and the `exclude` of
+   `.mimi/config.json`. Written to `.mimi/cache/inventory.json`.
+2. **Template** (`lab`, `dev`, `audio`, suggested from the inventory): agents by
+   role (in `lab`, `executor` and `reviewer` are local and `localOnly`), skills
+   (`audio` gets a backup of the `.RPP`), `rag.json` in `grep` mode and
+   `.mimi/config.json`. Only files that do not exist are proposed.
+3. **Draft.** An empty folder gets a short interview and an `AGENTS.md`
+   skeleton. Otherwise the agent reads a few key files (at most 15; sensitive
+   ones are blocked), cites every claim as `` `path:line` `` and calls
+   `propose_context`. With a context file already there it only proposes the
+   sections that are missing, appended at the end.
+4. **Check:** cited files and lines exist, commands are declared by a manifest
+   or exist as scripts, no key or known secret, a reasonable size. Then the
+   `reviewer` agent's model (local only, under `localOnly`) reviews the draft
+   against the cited lines once; the agent fixes what holds and proposes again.
+5. **Approval.** The TUI asks; otherwise the proposal waits in
+   `.mimi/context-proposal/` (edit `context.md` there if you like):
+
+```bash
+mimi init dev                          # the TUI starting with /init dev
+mimi context show                      # the pending proposal, its check and review
+mimi context approve                   # write it (and the template files that are missing)
+mimi context check                     # drift: does the context still match the folder?
+```
+
+Nothing in mimi reads a path listed in `.mimi/config.json` `exclude` (file
+tools, `bash` commands that name it, the RAG).
+
 Coming from the old database: `mimi migrate apps/api/harness.db` writes
 `~/.mimi/accounts.json` and `~/.mimi/agents/*.md` (it never overwrites) and
 offers to encrypt the keys it finds in the environment or the `.env` beside it.
@@ -235,8 +274,13 @@ cost), `vector` or `hybrid` (both lists fused by rank); the last two need
 `embed`, which calls the account's OpenAI-compatible `/embeddings`, counts
 towards its spend and limits, and is refused for a remote account when the
 folder is `localOnly` (search then falls back to `grep` and says so). Switching
-modes is an edit of `rag.json` plus `mimi index`. The tool does not reindex by
-itself: run `mimi index` (or Indexar in the dashboard) after adding documents.
+modes is an edit of `rag.json` plus `mimi index`.
+
+`"autoIndex": true` reindexes before a run when a source was added, removed or
+modified (checked by date, without reading the files). `"inject": "context"`
+also searches with each prompt and adds the passages before the run starts,
+so the agent sees them without calling `search`. Without either, run
+`mimi index` (or Indexar in the dashboard) after adding documents.
 
 ## Trust
 

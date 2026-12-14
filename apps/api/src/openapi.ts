@@ -262,6 +262,12 @@ export const openapi = {
         responses: { 200: ok("{ mode, note, hits }"), 400: error("Invalid", ["q_required", "mode_invalid"]), 409: error("Not indexed yet", ["rag_not_indexed"]) },
       },
     },
+    "/context": {
+      get: { summary: "Folder context: inventory (no model), check of the context file Pi loads, and /init's pending proposal. Start /init with POST /runs, input \"/init [lab|dev|audio]\"", tags: ["context"], parameters: [workspaceQuery(true)], responses: { 200: ok("Context") } },
+    },
+    "/context/{action}": {
+      post: { summary: "Approve (write the context and the template files that do not exist) or reject /init's proposal", tags: ["context"], parameters: [{ name: "action", in: "path", required: true, schema: { type: "string", enum: ["approve", "reject"] } }], requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { workspace: { type: "string" } } } } } }, responses: { 200: ok("Done; written lists the files"), 404: error("No proposal", ["context_proposal_not_found"]), 409: error("The target exists for a create proposal", ["conflict"]) } },
+    },
     "/proposals/{name}/{action}": {
       post: { summary: "Approve (move to .pi/skills) or reject a proposal", tags: ["skills"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }, { name: "action", in: "path", required: true, schema: { type: "string", enum: ["approve", "reject"] } }], responses: { 200: ok("Done") } },
     },

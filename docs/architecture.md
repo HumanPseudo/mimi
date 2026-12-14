@@ -38,6 +38,9 @@ and the API:
 7. Build the Pi runtime: no personal extensions or global skills, the MCP
    extension filtered to the agent's `mcp:` list, the agent prompt appended to
    Pi's system prompt, the agent's tools (or only the sandboxed `bash`).
+   mimi's own extensions: limits, middlewares, skill proposals, the context
+   protocol (`/init`, `propose_context`, the `exclude` guard; reviewer = the
+   `reviewer` agent's model) and the RAG (`search`, input passages, auto-index).
 8. Every Pi session is one run: `/new`, `/resume` and `/fork` close the run and
    open another. Finished messages, tool calls and usage are written as they happen.
 

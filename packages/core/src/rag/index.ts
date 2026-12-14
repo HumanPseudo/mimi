@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, sep } from "node:path";
 import { RagConfigSchema, type Account, type RagConfig } from "@harness/shared";
 import { readJsonFile } from "../files";
@@ -10,6 +10,7 @@ import { findSkill } from "../skills";
 import { accountOverLimit, workspaceOverBudget } from "../usage";
 import type { Workspace } from "../workspace";
 import { chunkPages } from "./chunk";
+import { isExcluded } from "../context/inventory";
 
 export * from "./chunk";
 
@@ -57,14 +58,15 @@ function removeFile(db: Database, path: string) {
 
 const SKIP = /(^|\/)(node_modules|\.git|\.mimi)(\/|$)/;
 
-export function listSources(ws: string, config: RagConfig): string[] {
+/** `excluded`: the workspace's `exclude` (.mimi/config.json), which nothing in mimi reads. */
+export function listSources(ws: string, config: RagConfig, excluded: string[] = []): string[] {
   const include = config.sources.filter((g) => !g.startsWith("!"));
   const exclude = config.sources.filter((g) => g.startsWith("!")).map((g) => new Bun.Glob(g.slice(1)));
   const files = new Set<string>();
   for (const pattern of include) {
     for (const f of new Bun.Glob(pattern).scanSync({ cwd: ws, onlyFiles: true, dot: false })) {
       const rel = f.split(sep).join("/");
-      if (!SKIP.test(rel) && !exclude.some((g) => g.match(rel))) files.add(rel);
+      if (!SKIP.test(rel) && !exclude.some((g) => g.match(rel)) && !isExcluded(rel, excluded)) files.add(rel);
     }
   }
   return [...files].sort();
@@ -193,7 +195,7 @@ export async function indexWorkspace(opts: {
       setMeta(db, "embed", embedKey);
     }
 
-    const files = listSources(ws, config);
+    const files = listSources(ws, config, workspace.config.exclude);
     stats.files = files.length;
     const known = new Map((db.query("SELECT path, hash FROM files").all() as Array<{ path: string; hash: string }>).map((r) => [r.path, r.hash]));
     for (const path of known.keys()) {
@@ -281,6 +283,21 @@ export function ragStatus(ws: string) {
       embed: meta(db, "embed") || null,
       indexedAt: Number(meta(db, "indexed_at") ?? 0) || null,
     };
+  } finally {
+    db.close();
+  }
+}
+
+/** A source added, removed or modified since the last index: stat only, no file is read. */
+export function ragStale(ws: string, excluded: string[] = []): boolean {
+  if (!existsSync(dbPath(ws))) return true;
+  const config = loadRagConfig(ws);
+  const db = openStore(ws);
+  try {
+    const at = Number(meta(db, "indexed_at") ?? 0);
+    const known = new Set((db.query("SELECT path FROM files").all() as Array<{ path: string }>).map((r) => r.path));
+    const files = listSources(ws, config, excluded);
+    return files.length !== known.size || files.some((f) => !known.has(f) || statSync(join(ws, f)).mtimeMs > at);
   } finally {
     db.close();
   }

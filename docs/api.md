@@ -210,6 +210,19 @@ unlocked. `POST /vault/unlock` `{ passphrase }` unlocks it for this API process
 when routing, with "almacén de secretos bloqueado" in the skip reasons of the
 409 `no_model_available`.
 
+## Folder context
+
+- `GET /context?workspace=` → `inventory` (the summary the agent gets: state,
+  suggested template, files, git, manifests, inherited context, `doNotOpen`),
+  `check` of the context file Pi loads (`ok`, `problems`, `notes`,
+  `citations`; null without one) and `proposal` (null when none is pending).
+- `/init` runs as a chat: `POST /runs` with `input: "/init [lab|dev|audio]"`.
+  With no one to ask, it waits for the draft and leaves a proposal.
+- `POST /context/approve` or `/reject` `{ workspace }`: approve writes the text
+  (create, or append to the file Pi loads) and the template files that do not
+  exist, and returns `written`; 404 `context_proposal_not_found`, 409 when a
+  create proposal finds the file already there.
+
 ## Skills
 
 - `GET /skills?workspace=` → `skills` (with `folder`, `run`, `scope`) and the

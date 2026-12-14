@@ -1,9 +1,16 @@
 import { Hono, type Context } from "hono";
-import { basename } from "node:path";
+import { readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import {
   accountModels,
   agentWithModel,
   approveProposal,
+  approveContextProposal,
+  buildInventory,
+  checkContext,
+  inventoryBrief,
+  readContextProposal,
+  rejectContextProposal,
   captureEnvKeys,
   catalogProviders,
   initIdentity,
@@ -275,6 +282,30 @@ configRoute.post("/proposals/:name/:action{approve|reject}", async (c) => {
     throw new HttpError(409, error instanceof Error ? error.message : String(error));
   }
   return c.json({ ok: true });
+});
+
+// --- Folder context (/init) ---
+
+/** The inventory (no model), the check of the context Pi loads, and /init's pending proposal. */
+configRoute.get("/context", (c) => {
+  const ws = workspaceOf(c.req.query("workspace"));
+  const inv = buildInventory(ws.path);
+  const check = inv.loaded ? checkContext(ws.path, readFileSync(join(ws.path, inv.loaded), "utf8"), inv) : null;
+  return c.json({ ok: true, inventory: inventoryBrief(inv), check, proposal: readContextProposal(ws.path) });
+});
+
+configRoute.post("/context/:action{approve|reject}", async (c) => {
+  const ws = workspaceOf((await body(c)).workspace);
+  if (!readContextProposal(ws.path)) throw new HttpError(404, "context_proposal_not_found");
+  if (c.req.param("action") === "reject") {
+    rejectContextProposal(ws.path);
+    return c.json({ ok: true, written: [] });
+  }
+  try {
+    return c.json({ ok: true, written: approveContextProposal(ws.path) });
+  } catch (error) {
+    throw new HttpError(409, error instanceof Error ? error.message : String(error));
+  }
 });
 
 // --- Spend, limits and budgets ---

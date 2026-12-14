@@ -84,6 +84,12 @@ export const WorkspaceConfigSchema = z
     /** Provider → account, e.g. { "nvidia": "nvidia-u" }: models of that provider use this account. */
     accounts: z.record(z.string().min(1), NameSchema).optional(),
     middlewares: z.array(MiddlewareEntrySchema).optional(),
+    /**
+     * Paths or globs (relative to the folder) that nothing of mimi reads: the
+     * context inventory, the RAG and the agent's file tools. Personal documents,
+     * evidence that must not leave the machine.
+     */
+    exclude: z.array(z.string().min(1)).optional(),
   })
   .strict();
 
@@ -120,8 +126,10 @@ export const RagConfigSchema = z
       .object({ mode: z.enum(["grep", "vector", "hybrid"]).default("grep"), topK: z.number().int().min(1).max(50).default(8) })
       .strict()
       .default({}),
-    /** The agent gets a `search` tool. */
-    inject: z.literal("tool").default("tool"),
+    /** tool: the agent gets a `search` tool. context: also, the passages for each prompt go in before the run. */
+    inject: z.enum(["tool", "context"]).default("tool"),
+    /** Before a run, reindex if a source changed (incremental: only changed files are read and embedded). */
+    autoIndex: z.boolean().default(false),
     store: z.literal("sqlite").optional(),
   })
   .strict()
