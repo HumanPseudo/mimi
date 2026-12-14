@@ -5,10 +5,13 @@ import { db } from './db'
 import { roleTools, roles, tools } from './db/schema'
 import { agentsRoute } from './routes/agents'
 import { runsRoute } from './routes/runs'
+import { openapi, swaggerHtml } from './openapi'
 
 const app = new Hono()
 
 app.get('/', (c) => c.text('Mimi Harness Running'))
+app.get('/openapi.json', (c) => c.json(openapi))
+app.get('/docs', (c) => c.html(swaggerHtml))
 app.route('/agents', agentsRoute)
 app.route('/runs', runsRoute)
 

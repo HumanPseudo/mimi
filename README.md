@@ -61,6 +61,7 @@ CONFIRM_RESET=1 bun run --cwd apps/api db:reset
 ## API
 
 - `GET /` — health text.
+- `GET /docs` — Swagger UI; `GET /openapi.json` — the OpenAPI 3.1 spec (`apps/api/src/openapi.ts`).
 - `GET /agents/tree` — role → agents hierarchy (read-only). Includes agent id/status/maxSteps, role config, effective config (agent override or role default), model routing (provider/account/model, task scope/priority/mode), and effective tools (agent overrides or inherited role tools). Secret refs (`auth_ref`) are never returned.
 - `POST /test-session` — runs a test Pi session for a role (`{ "roleId"?: string }`).
 - `GET /runs` — recent runs (`?project=<name>` to filter).
