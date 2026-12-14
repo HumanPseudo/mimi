@@ -44,6 +44,7 @@ import {
 import { AccountSchema, NameSchema, type Account } from "@harness/shared";
 import { desc, eq } from "drizzle-orm";
 import { askHidden, confirm } from "./ask";
+import { dashboard } from "./dashboard";
 import { migrate } from "./migrate";
 
 // Read once, before anything is spawned, so no child process inherits it.
@@ -58,6 +59,7 @@ const askPassphrase = async () => {
 const HELP = `mimi: agentes por carpeta
 
   mimi [--agent <nombre>] [-p <prompt>]     abre la TUI (o responde una vez con -p)
+  mimi dashboard [--port <n>]               abre el dashboard en esta carpeta (cuentas, modelos, chat)
   mimi agents                               agentes de esta carpeta y globales
   mimi runs                                 últimos runs de esta carpeta
   mimi account list | check [<n>] [--ping]
@@ -102,6 +104,7 @@ const parsed = (() => {
         clear: { type: "boolean" },
         full: { type: "boolean" },
         mode: { type: "string" },
+        port: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -137,6 +140,7 @@ async function main() {
   const [cmd, sub, name] = positionals;
   if (flags.help) return console.log(HELP);
   if (!cmd) return session();
+  if (cmd === "dashboard") return dashboard(cwd, flags.port);
   if (cmd === "agents") return agents();
   if (cmd === "runs") return runs();
   if (cmd === "account") return account(sub, name);
@@ -168,7 +172,9 @@ async function session() {
       const detail = Array.isArray(error.detail) ? error.detail.map((d: any) => `\n  ${d.ref}: ${d.why}`).join("") : error.detail ? ` (${error.detail})` : "";
       const hint: Record<string, string> = {
         local_only_downgrade: "\nEl último run de esta carpeta fue localOnly. Si lo has quitado tú, repite con --confirm-local-only-off.",
-        agent_not_found: "\nCrea ~/.mimi/agents/default.md o .mimi/agents/<nombre>.md, o indica --agent.",
+        agent_not_found: "\nElige un modelo en el dashboard (mimi dashboard), o crea ~/.mimi/agents/<nombre>.md.",
+        agent_without_model: "\nEl agente no tiene modelo: elígelo en el dashboard (mimi dashboard → Agentes).",
+        no_model_available: "\nNinguna cuenta de la cadena se puede usar: revísalas en el dashboard (mimi dashboard → Cuentas).",
         budget_exceeded: "\nSube o quita el presupuesto con mimi budget, o en el dashboard (Gasto).",
       };
       fail(`${error.message}${detail}${hint[error.message] ?? ""}`);
