@@ -53,6 +53,12 @@ export const AccountsFileSchema = z.record(NameSchema, AccountSchema);
 /** A model reference: `<account>/<model id>`; the model id may contain slashes. */
 export const ModelRefSchema = z.string().regex(/^[a-z0-9][a-z0-9-]*\/.+$/, "formato cuenta/modelo");
 
+/**
+ * A middleware by name, or `{ name, ...config }`. The list order is the order
+ * they run in; `redact` is always on and runs last.
+ */
+export const MiddlewareEntrySchema = z.union([NameSchema, z.object({ name: NameSchema }).passthrough()]);
+
 /** Frontmatter of ~/.mimi/agents/<name>.md and .mimi/agents/<name>.md */
 export const AgentFrontmatterSchema = z
   .object({
@@ -64,6 +70,8 @@ export const AgentFrontmatterSchema = z
     /** Servers of mcp.json this agent may use. Omitted: all. */
     mcp: z.array(z.string().min(1)).optional(),
     localOnly: z.boolean().optional(),
+    /** Replaces the workspace's list. */
+    middlewares: z.array(MiddlewareEntrySchema).optional(),
   })
   .strict();
 
@@ -74,6 +82,7 @@ export const WorkspaceConfigSchema = z
     localOnly: z.boolean().optional(),
     /** Provider → account, e.g. { "nvidia": "nvidia-u" }: models of that provider use this account. */
     accounts: z.record(z.string().min(1), NameSchema).optional(),
+    middlewares: z.array(MiddlewareEntrySchema).optional(),
   })
   .strict();
 
@@ -83,3 +92,4 @@ export type AccountsFile = z.infer<typeof AccountsFileSchema>;
 export type AccountModel = z.infer<typeof AccountModelSchema>;
 export type AgentFrontmatter = z.infer<typeof AgentFrontmatterSchema>;
 export type WorkspaceConfig = z.infer<typeof WorkspaceConfigSchema>;
+export type MiddlewareEntry = z.infer<typeof MiddlewareEntrySchema>;

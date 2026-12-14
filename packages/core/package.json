@@ -12,6 +12,7 @@
     "age-encryption": "^0.3.1",
     "drizzle-orm": "^0.45.4",
     "zod": "^3.23.0",
-    "@harness/sandbox": "workspace:*"
+    "@harness/sandbox": "workspace:*",
+    "typebox": "1.3.27"
   }
 }

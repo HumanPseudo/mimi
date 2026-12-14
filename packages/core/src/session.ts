@@ -4,7 +4,9 @@ import {
   createAgentSessionRuntime,
   createAgentSessionServices,
   createBashToolDefinition,
+  createCodemodeExtension,
   createMcpExtension,
+  createToolSearchExtension,
   getAgentDir,
   hasTrustRequiringProjectResources,
   ModelRuntime,
@@ -14,6 +16,8 @@ import {
   type AgentSessionRuntime,
   type CreateAgentSessionRuntimeFactory,
   type ExtensionFactory,
+  type LoadedMcpConfig,
+  type McpServerEntry,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 // Not in the package's "exports"; imported by path, so Pi's version is pinned.
@@ -22,6 +26,9 @@ import { startSandbox, type SandboxConfig, type SandboxRuntime } from "@harness/
 import type { Account, AccountsFile } from "@harness/shared";
 import { isLocalAccount, loadAccounts, modelsPath, takeEnvKeys, writeModelsJson } from "./accounts";
 import { loadAgent, type Agent } from "./agents";
+import { DEFAULT_MIDDLEWARES, resolveMiddlewares } from "./middleware";
+import { addSecretValue } from "./redact";
+import { proposeSkillExtension } from "./skills";
 import { mimiHome } from "./files";
 import { finishRun, lastRunWasLocalOnly, logSecretAccess, openHistory, recordSession, registerWorkspace, startRun, type History } from "./history";
 import { pickRoute, type Route } from "./routing";
@@ -115,6 +122,11 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
   await deliverKeys(modelRuntime, accounts, [picked.route.account], opts.passphrase);
   await deliverKeys(modelRuntime, accounts, chain.map((ref) => ref.slice(0, ref.indexOf("/"))));
 
+  // Order: the listed middlewares, mimi's tools, Pi's MCP stack, then redact (last on every hook).
+  const middlewares = await resolveMiddlewares(agent.middlewares ?? workspace.config.middlewares ?? DEFAULT_MIDDLEWARES);
+  const redactLast = middlewares.pop()!;
+  const extensions = [...middlewares, proposeSkillExtension(), createCodemodeExtension(), createToolSearchExtension(), mcpExtension(agent), redactLast];
+
   const agentDir = getAgentDir();
   const trusted = await resolveTrust(workspace.path, agentDir, opts.askTrust);
 
@@ -138,7 +150,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
       resourceLoaderOptions: {
         // The user's personal Pi extensions and global skills stay out of mimi.
         noExtensions: true,
-        extensionFactories: [mcpExtension(agent)],
+        extensionFactories: extensions,
         skillsOverride: (base) => ({ ...base, skills: base.skills.filter((s) => s.filePath.startsWith(cwd + sep)) }),
         appendSystemPromptOverride: (base) => [...base, agent.prompt, NOTES_INSTRUCTION].filter(Boolean),
       },
@@ -251,13 +263,18 @@ export async function deliverKeys(modelRuntime: ModelRuntime, accounts: Accounts
     const { kind, ref } = authParts(account);
     const provider = account.baseUrl ? name : account.provider;
     if (kind === "none") await modelRuntime.setRuntimeApiKey(provider, "local"); // Pi wants some credential
-    else if (kind === "env") await modelRuntime.setRuntimeApiKey(provider, envKeys.get(ref)!);
+    else if (kind === "env") {
+      addSecretValue(envKeys.get(ref)!);
+      await modelRuntime.setRuntimeApiKey(provider, envKeys.get(ref)!);
+    }
     else if (kind === "secret") {
       if (!vault) {
         if (!passphrase) continue;
         await unlockVault(await passphrase());
       }
-      await modelRuntime.setRuntimeApiKey(provider, await vault!.get(ref));
+      const key = await vault!.get(ref);
+      addSecretValue(key);
+      await modelRuntime.setRuntimeApiKey(provider, key);
     }
   }
 }
@@ -288,14 +305,20 @@ export async function resolveTrust(path: string, agentDir: string, ask?: (path: 
   return decision;
 }
 
-/** MCP from mcp.json (global + trusted project), limited to the agent's `mcp:` list. */
+/**
+ * MCP from mcp.json (global + trusted project), limited to the agent's `mcp:`
+ * list. Servers without an explicit exposure are `deferred`: their tool schemas
+ * reach the model only after tool_search loads them (a DAW has many tools).
+ */
 function mcpExtension(agent: Agent): ExtensionFactory {
-  if (!agent.mcp) return createMcpExtension();
-  const allow = new Set(agent.mcp);
+  const allow = agent.mcp ? new Set(agent.mcp) : null;
   return createMcpExtension({
-    loadConfig: (ctx) => {
-      const config = loadMcpConfig({ agentDir: getAgentDir(), cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() });
-      return { ...config, servers: config.servers.filter((s: { name: string }) => allow.has(s.name)) };
+    loadConfig: (ctx): LoadedMcpConfig => {
+      const config: LoadedMcpConfig = loadMcpConfig({ agentDir: getAgentDir(), cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() });
+      const servers = config.servers
+        .filter((s) => !allow || allow.has(s.name))
+        .map((s): McpServerEntry => (s.config.exposure ? s : { ...s, config: { ...s.config, exposure: "deferred" } }));
+      return { ...config, servers };
     },
   });
 }

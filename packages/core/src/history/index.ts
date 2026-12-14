@@ -5,6 +5,7 @@ import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { mimiHome } from "../files";
+import { redactDeep, redactText } from "../redact";
 import type { Workspace } from "../workspace";
 import * as schema from "./schema";
 
@@ -79,9 +80,10 @@ export function textOf(content: unknown): string {
     .join("\n");
 }
 
+// Everything stored goes through the redactor: a key a model echoed or a tool printed is masked.
 const json = (v: unknown) => {
   try {
-    return JSON.stringify(v);
+    return JSON.stringify(redactDeep(v));
   } catch {
     return JSON.stringify(String(v));
   }
@@ -101,7 +103,7 @@ export function recordSession(db: History, runId: string, session: Subscribable,
   return session.subscribe((event) => {
     if (event.type === "message_end") {
       const m = event.message;
-      const text = textOf(m?.content);
+      const text = redactText(textOf(m?.content));
       seq += 1;
       db.insert(schema.messages)
         .values({ id: id("msg"), runId, seq, role: String(m?.role ?? "unknown"), content: text || null, contentJson: json(m), createdAt: new Date() })
