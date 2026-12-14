@@ -173,16 +173,42 @@ Changes apply from the next session.
 Model, fallback, effective `localOnly`, middlewares, and the text mimi appends
 to Pi's system prompt (the agent's prompt and the notes instruction).
 
-## `GET /accounts`
+## `PUT /agents/:name/model`
 
-Each account with `provider`, `auth`, `baseUrl`, `paused`, `local`, and
+`{ scope: "global" | "workspace", workspace?, model, fallback? }` sets the
+agent's chain (`account/model` refs) and keeps its prompt and other fields;
+creates the agent if it does not exist. 400 `config_invalid` with `detail` for a
+bad ref.
+
+## `GET /models`
+
+`models`: every `account/model` your accounts can use (`ref`, `account`, `id`,
+`name`, `paused`): an account's own list when it has an endpoint, else Pi's
+catalog for its provider. `providers`: Pi's built-in providers with their
+number of models, for a new account.
+
+## `GET /accounts`, `POST /accounts`
+
+`GET`: each account with `provider`, `auth`, `baseUrl`, `paused`, `local`, and
 `problem`: why its credential is unavailable, or null. Never a key.
 
-## Secrets
+`POST` `{ name, provider, baseUrl?, models?, key?, auth? }` adds one. With `key`,
+the key is stored as the secret `name` and the account uses `secret:<name>`
+(409 `identity_missing` without an identity); without it, `auth` (default
+`none`). 409 `account_exists`, 422 with the schema error.
 
-`GET /secrets` → `{ initialized, names }`. `PUT /secrets/:name` `{ value }`
-writes or rotates one (409 `identity_missing` before `mimi secret init`).
-`DELETE /secrets/:name`. There is no route that returns a value.
+## Secrets and the vault
+
+`GET /secrets` → `{ initialized, unlocked, names }`. `PUT /secrets/:name`
+`{ value }` writes or rotates one (409 `identity_missing` before an identity
+exists). `DELETE /secrets/:name`. There is no route that returns a value.
+
+`POST /vault/init` `{ passphrase }` creates the identity (422
+`passphrase_too_short` under 8 characters, 409 `identity_exists`) and leaves it
+unlocked. `POST /vault/unlock` `{ passphrase }` unlocks it for this API process
+(422 `passphrase_invalid`). While it is locked, `secret:` accounts are skipped
+when routing, with "almacén de secretos bloqueado" in the skip reasons of the
+409 `no_model_available`.
 
 ## Skills
 

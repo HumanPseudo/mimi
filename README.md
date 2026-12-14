@@ -34,6 +34,18 @@ ln -s "$PWD/apps/cli/bin/mimi" ~/.local/bin/mimi   # needs `bun` in PATH, or MIM
 
 ## First steps
 
+The quickest way is the dashboard, from any folder:
+
+```bash
+cd ~/tesis && mimi dashboard           # opens the browser on this folder; Ctrl+C closes it
+```
+
+Its first screen, Empezar, takes you through the passphrase, an account (a
+provider of Pi's catalog or any OpenAI-compatible endpoint, with its key stored
+as a secret) and the model of the `default` agent, picked from a list. This is
+done once: accounts, secrets and agents live in `~/.mimi` and serve every
+folder. The same from the terminal:
+
 ```bash
 mimi secret init                       # post-quantum age identity, protected by a passphrase
 mimi account add nvidia --provider nvidia --auth secret:nvidia
@@ -236,17 +248,24 @@ Your personal Pi extensions and global skills never load in mimi.
 ## Dashboard and API
 
 ```bash
+mimi dashboard [--port 7777]            # registers this folder and opens the browser on it
+# or, the API alone:
 MIMI_PASSPHRASE=… bun run --cwd apps/api start
 # mimi dashboard: http://127.0.0.1:7777/#token=…
 ```
 
-Open the printed link. The token is new at each start unless you set
-`MIMI_API_TOKEN`; the browser keeps it. The API listens on `127.0.0.1:7777`
-(`MIMI_API_HOST`, `PORT`) and every route needs the token.
+`mimi dashboard` starts the API on the first free port from 7777 with a new
+token and opens `#token=…&ws=…`; Ctrl+C stops both. The vault starts locked at
+each start: unlock it in Empezar, Secretos, or in the chat when a message needs
+a `secret:` account (the message is sent again). With `bun run`, the token is
+new at each start unless you set `MIMI_API_TOKEN`; the browser keeps it. The
+API listens on `127.0.0.1` (`MIMI_API_HOST`, `PORT`) and every route needs the
+token.
 
 The dashboard has a chat (where held tool calls wait for Aprobar/Denegar), the
 run history, the month's spend per account and workspace against their limits
-and budgets, the folder's documents (index and search), and an editor for every configuration file. It edits agents (with a preview of what mimi adds to the prompt),
+and budgets, the folder's documents (index and search), and an editor for every configuration file. It edits agents (model and fallback from a list of your
+accounts' models, and a preview of what mimi adds to the prompt),
 `.mimi/config.json`, `AGENTS.md`, `.mimi/notes.md` (promote a selection to
 `AGENTS.md`), `.pi/mcp.json`, skills and proposals, accounts (pause, credential
 state) and secrets (write and rotate, never read). It saves the same files the
@@ -254,7 +273,7 @@ CLI reads, validated with the same schemas; a file changed elsewhere since you
 opened it is not overwritten, and the previous content is kept as a version you
 can restore. Changes apply from the next session.
 
-A workspace must have been opened once with `mimi`. `GET /docs` serves Swagger
+A workspace must have been opened once with `mimi` or `mimi dashboard`. `GET /docs` serves Swagger
 UI; see `docs/api.md`.
 
 ## Sandboxed lab work
