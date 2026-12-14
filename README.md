@@ -161,8 +161,17 @@ The first usable model of `model → fallback…` wins. A candidate is skipped w
 its account is missing, paused, has no credential, does not know the model, is
 local and not answering, or is not local while the workspace or agent is
 `localOnly`, or is over its monthly limit. The run stores the choice and every
-skip in `routingReason`. Cloud errors during a run (429, outages) do not fail
-over yet.
+skip in `routingReason`.
+
+The agent runs as a Pi virtual model, `mimi/<agent>`, so the chain is walked
+again for every request, not only when the session opens. When a request fails
+with a rate limit, a server error or a dropped connection, Pi retries it, and
+the retry goes to the next model of the chain. The account that failed is set
+aside for five minutes and then tried again. The switch is noted in
+`routingReason` (`nvidia: 429 … → ollama/llama3.1`) and shown in the TUI.
+With a single model, or nothing else left, the retry stays on the same model
+with Pi's backoff (`retry` in Pi's settings). Choosing a model by hand with
+`/model` turns this off for the session.
 
 ## Spend, limits and budgets
 
@@ -174,9 +183,9 @@ account can have monthly limits:
 "nvidia-u": { "provider": "nvidia", "auth": "secret:nvidia-u", "limits": { "monthlyUsd": 20, "monthlyTokens": 5000000 } }
 ```
 
-Over a limit, routing skips the account. Limits are also checked before every
-turn, so a long session switches to the next model of the chain mid-run and
-notes it in `routingReason`; with nothing left, the turn stops. A workspace can
+Over a limit, routing skips the account. Every request is routed again, so a
+long session switches to the next model of the chain mid-run and notes it in
+`routingReason`; with nothing left, the turn stops. A workspace can
 have a monthly budget (`mimi budget --usd 5 --tokens 2000000`, `--clear`, or the
 dashboard's Gasto screen); it is kept in `mimi.db`, not in `.mimi/`, because the
 agent can write the project folder. An exhausted budget refuses new sessions

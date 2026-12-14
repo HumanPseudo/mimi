@@ -100,8 +100,10 @@ message makes it `running` again. Stopping the API marks what is running as
 
 A turn stopped by a limit ends `failed` with the reason in `error`: the
 workspace budget ran out, or every account of the chain is over its limit.
-When only the current account is over, the turn continues on the next model of
-the chain and `routingReason` notes the switch.
+When only the current account is over, or a request fails with a rate limit,
+a server error or a dropped connection, the turn continues on the next model of
+the chain and `routingReason` notes the switch; `account` and `model` name the
+model that answered last. A provider error that ends the turn is in `error`.
 
 ## Approvals
 
