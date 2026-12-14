@@ -46,6 +46,8 @@ mimi --agent dev -p "Resume el README"  # one answer and exit
 mimi runs                              # this folder's history
 mimi run list-audio stems              # a skill's script, no model (0 tokens)
 mimi skill list                        # skills and the agent's pending proposals
+mimi usage                             # this month's spend per account and workspace
+mimi budget --usd 5                    # monthly budget of this folder
 ```
 
 Coming from the old database: `mimi migrate apps/api/harness.db` writes
@@ -136,7 +138,7 @@ default `["approvals", "trim-results"]`). Each one is a Pi extension on its hook
 
 | Name | Point | Config |
 |---|---|---|
-| `approvals` | `tool_call` | `tools`: name patterns (`mcp__reaper__cut_*`); `mcpDestructive` (default true): servers' `destructiveHint`. Asks in the TUI; blocks without one (`-p`, API). |
+| `approvals` | `tool_call` | `tools`: name patterns (`bash`, `mcp__reaper__cut_*`); `mcpDestructive` (default true): servers' `destructiveHint`; `timeoutSec` (default 300). Asks in the TUI; from the dashboard or API the call waits for Aprobar/Denegar (denied at the timeout); in `-p` it is blocked. |
 | `trim-results` | `tool_result` | `maxChars` (default 12000): keeps head and tail of huge results |
 | `redact` | always, last | masks every key handed to Pi in tool results, messages, model context and history |
 
@@ -156,8 +158,28 @@ the tools you use all the time.
 The first usable model of `model → fallback…` wins. A candidate is skipped when
 its account is missing, paused, has no credential, does not know the model, is
 local and not answering, or is not local while the workspace or agent is
-`localOnly`. The run stores the choice and every skip in `routingReason`. Cloud
-errors during a run (429, outages) do not fail over yet.
+`localOnly`, or is over its monthly limit. The run stores the choice and every
+skip in `routingReason`. Cloud errors during a run (429, outages) do not fail
+over yet.
+
+## Spend, limits and budgets
+
+Every model response records its tokens and cost (from Pi's catalog, or the
+`cost` of an account's own models) under the account that answered. An
+account can have monthly limits:
+
+```json
+"nvidia-u": { "provider": "nvidia", "auth": "secret:nvidia-u", "limits": { "monthlyUsd": 20, "monthlyTokens": 5000000 } }
+```
+
+Over a limit, routing skips the account. Limits are also checked before every
+turn, so a long session switches to the next model of the chain mid-run and
+notes it in `routingReason`; with nothing left, the turn stops. A workspace can
+have a monthly budget (`mimi budget --usd 5 --tokens 2000000`, `--clear`, or the
+dashboard's Gasto screen); it is kept in `mimi.db`, not in `.mimi/`, because the
+agent can write the project folder. An exhausted budget refuses new sessions
+(`budget_exceeded`) and stops the current turn. `mimi usage [--month 2026-11]`
+and the dashboard show spend against limits and budgets.
 
 `localOnly` can be dropped only by the user: after a `localOnly` run, the next
 run without it needs `--confirm-local-only-off` (CLI) or `confirmLocalOnlyOff`
@@ -181,8 +203,9 @@ Open the printed link. The token is new at each start unless you set
 `MIMI_API_TOKEN`; the browser keeps it. The API listens on `127.0.0.1:7777`
 (`MIMI_API_HOST`, `PORT`) and every route needs the token.
 
-The dashboard has a chat, the run history, and an editor for every
-configuration file: agents (with a preview of what mimi adds to the prompt),
+The dashboard has a chat (where held tool calls wait for Aprobar/Denegar), the
+run history, the month's spend per account and workspace against their limits
+and budgets, and an editor for every configuration file. It edits agents (with a preview of what mimi adds to the prompt),
 `.mimi/config.json`, `AGENTS.md`, `.mimi/notes.md` (promote a selection to
 `AGENTS.md`), `.pi/mcp.json`, skills and proposals, accounts (pause, credential
 state) and secrets (write and rotate, never read). It saves the same files the

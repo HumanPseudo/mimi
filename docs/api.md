@@ -72,7 +72,7 @@ scripts and chains.
 | 201 | with `wait`: run finished (`ok: true`, `run`, `routingReason`) |
 | 400 | `input_required`, `workspace_required`, `parent_workspace_mismatch`, `target_scope_required`, `target_scope_outside_parent:<t>`, `allow_host_outside_parent:<h>`, `sandbox_invalid`, `sandbox_allow_host_out_of_scope:<h>`, `config_invalid` |
 | 404 | `workspace_not_registered`, `parent_run_not_found`, `agent_not_found` |
-| 409 | `no_model_available`, `no_local_model_available`, `agent_without_model`, `local_only_downgrade`, `vault_locked`; `detail` lists each skipped model and why |
+| 409 | `no_model_available`, `no_local_model_available`, `agent_without_model`, `local_only_downgrade`, `vault_locked`, `budget_exceeded`; `detail` lists each skipped model and why (accounts over their limit included), or the budget |
 | 413 | `input_too_large` |
 | 502 | with `wait`: the model answered with an error; the run is stored as `failed` |
 
@@ -93,8 +93,34 @@ message makes it `running` again. Stopping the API marks what is running as
   `status` (`status`, `busy`, `error`; the first one also has `log`, a skill's
   output so far), `thinking`, `text` (the assistant's text so far), `message`
   (`role`, `text`, `toolName`), `tool_start` (`name`, `args`), `tool_end`,
-  `output` (skills) and `closed`. Everything is redacted like the history. For
+  `approval` (`id`, `toolName`, `args`, `reason`: a tool call waits for
+  `POST /approvals/:id`), `output` (skills) and `closed`. Everything is redacted like the history. For
   a run that is not live: one `status` event, then the stream ends.
+
+A turn stopped by a limit ends `failed` with the reason in `error`: the
+workspace budget ran out, or every account of the chain is over its limit.
+When only the current account is over, the turn continues on the next model of
+the chain and `routingReason` notes the switch.
+
+## Approvals
+
+Tool calls that the `approvals` middleware holds (listed tools, destructive MCP
+tools) wait in a session opened by the API until someone decides, or until
+`timeoutSec` (default 300), which denies them. Cancelling the run or stopping the
+API also denies them.
+
+- `GET /approvals[?status=pending|approved|denied|expired][&runId=]`: the 100
+  most recent, newest first. `GET /runs/:id` includes the run's `approvals`.
+- `POST /approvals/:id` `{ "approve": true }`: 409 `approval_not_pending` when
+  it was already decided or expired.
+
+## Spend and budgets
+
+- `GET /usage[?month=2026-12]`: the month's spend (`costUsd`, `tokens`,
+  `requests`, `errors`) per account with its `limits`, and per workspace with
+  its `budget`. Tokens are input plus output.
+- `PUT /workspaces/:id/budget` `{ "monthlyUsd": 5, "monthlyTokens": null }`:
+  empty or null means no limit; both empty removes the budget.
 
 ## Configuration files
 
