@@ -3,7 +3,8 @@
 ```mermaid
 flowchart LR
   CLI[apps/cli<br/>mimi] --> Core
-  API[apps/api<br/>Hono] --> Core
+  Web[apps/web<br/>dashboard] --> API
+  API[apps/api<br/>Hono · live runs] --> Core
   subgraph Core[packages/core]
     WS[workspace<br/>.mimi/config.json] --> Open[openSession]
     Agents[agents<br/>*.md] --> Open
@@ -35,6 +36,11 @@ and the API:
 8. Every Pi session is one run: `/new`, `/resume` and `/fork` close the run and
    open another. Finished messages, tool calls and usage are written as they happen.
 
+The API keeps a chat's session open between messages (`apps/api/src/live.ts`)
+and streams its events; the history is still written by `openSession`.
+
 Configuration lives in files and is validated with the zod schemas of
-`packages/shared`; SQLite keeps only what happened (`workspaces`, `runs`,
+`packages/shared`. The dashboard writes them through `config-files.ts`: hash
+locking against concurrent edits, the same validation, and the previous
+content kept in `.history/`; SQLite keeps only what happened (`workspaces`, `runs`,
 `messages`, `tool_calls`, `usage_events`, `secret_access_log`).

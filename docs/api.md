@@ -1,8 +1,11 @@
 # API reference
 
-Base URL: `http://127.0.0.1:7777`. All bodies are JSON. With `MIMI_API_TOKEN`
-set, every route except `/`, `/docs` and `/openapi.json` needs
-`Authorization: Bearer <token>` (401 `unauthorized` otherwise).
+Base URL: `http://127.0.0.1:7777`. All bodies are JSON. Every route except the
+dashboard's static files (`/`, `/app.js`, `/style.css`), `/docs` and
+`/openapi.json` needs `Authorization: Bearer <token>` (401 `unauthorized`
+otherwise). The token is `MIMI_API_TOKEN`; without it the API makes a new one at
+each start and prints the dashboard link with it (`…/#token=…`). Either way the
+token leaves the environment, so the agent's `bash` cannot call the API.
 
 The API shares `~/.mimi` and `~/.mimi/mimi.db` with the CLI. Start it with
 `MIMI_PASSPHRASE` when agents use `secret:` accounts; the passphrase and the
@@ -35,10 +38,16 @@ The root of the run's chain and every descendant, oldest first, each with its
 
 ## `POST /runs`
 
-Runs an agent once, synchronously.
+Opens a session with the agent and sends the first message. By default it
+answers 202 `{ runId, routingReason }` as soon as the session is open; the turn
+continues in the background. Follow it with `GET /runs/:id/events`, send more
+messages with `POST /runs/:id/messages`. With `"wait": true` it answers when the
+turn ends (201, or 502 if the model failed) and closes the session: use it from
+scripts and chains.
 
 ```json
 {
+  "wait": false,
   "workspace": "/home/me/tesis",
   "agent": "dev",
   "input": "Resume el README.",
@@ -59,10 +68,83 @@ Runs an agent once, synchronously.
 
 | Status | `error` |
 |---|---|
-| 201 | run finished (`ok: true`, `run`, `routingReason`) |
+| 202 | started (`runId`, `routingReason`) |
+| 201 | with `wait`: run finished (`ok: true`, `run`, `routingReason`) |
 | 400 | `input_required`, `workspace_required`, `parent_workspace_mismatch`, `target_scope_required`, `target_scope_outside_parent:<t>`, `allow_host_outside_parent:<h>`, `sandbox_invalid`, `sandbox_allow_host_out_of_scope:<h>`, `config_invalid` |
 | 404 | `workspace_not_registered`, `parent_run_not_found`, `agent_not_found` |
 | 409 | `no_model_available`, `no_local_model_available`, `agent_without_model`, `local_only_downgrade`, `vault_locked`; `detail` lists each skipped model and why |
 | 413 | `input_too_large` |
-| 500 | `run_failed` (`runId`) |
-| 502 | the model answered with an error; the run is stored as `failed` |
+| 502 | with `wait`: the model answered with an error; the run is stored as `failed` |
+
+## Live runs: chat and scripts
+
+A chat started by `POST /runs` stays open in the API process for more messages,
+and closes after 30 minutes without any (`MIMI_CHAT_IDLE_MS`). Each turn sets
+the run's `status`: `running`, then `done`, `failed` or `cancelled`; another
+message makes it `running` again. Stopping the API marks what is running as
+`cancelled`. `GET /runs/:id` includes `live: { kind, busy }` while it is open.
+
+- `POST /runs/:id/messages` `{ "input": "…" }`: 202; 409 `run_busy` during a
+  turn; 404 `run_not_live` once the session closed (start a new chat).
+- `POST /runs/:id/cancel`: stops the current turn (the chat stays open) or kills
+  a skill's script and everything it started.
+- `DELETE /runs/:id/live`: closes the chat now.
+- `GET /runs/:id/events`: server-sent events, each `data:` a JSON object:
+  `status` (`status`, `busy`, `error`; the first one also has `log`, a skill's
+  output so far), `thinking`, `text` (the assistant's text so far), `message`
+  (`role`, `text`, `toolName`), `tool_start` (`name`, `args`), `tool_end`,
+  `output` (skills) and `closed`. Everything is redacted like the history. For
+  a run that is not live: one `status` event, then the stream ends.
+
+## Configuration files
+
+The dashboard edits the same files as the CLI and your editor. A file is named
+by `kind` plus, depending on the kind, `workspace`, `scope` and `name`:
+
+| `kind` | File |
+|---|---|
+| `accounts` | `~/.mimi/accounts.json` |
+| `agent` | `~/.mimi/agents/<name>.md` (`scope=global`) or `.mimi/agents/<name>.md` |
+| `workspace-config` | `.mimi/config.json` |
+| `agents-md` | `AGENTS.md` |
+| `notes` | `.mimi/notes.md` |
+| `mcp` | `.pi/mcp.json` |
+| `skill` | `.pi/skills/<name>/SKILL.md`, or `~/.mimi/steps/<name>/SKILL.md` (`scope=global`) |
+
+- `GET /files?kind=…` → `{ exists, content, hash }` (`hash` is null when the
+  file does not exist).
+- `PUT /files` `{ kind, …, content, hash }`: `hash` is the one you read (null
+  to create). 409 `config_conflict` (with the current `hash`) when the file
+  changed since; 422 `config_invalid` with `detail` when the content fails the
+  file's schema: the zod schemas of `packages/shared`, the middleware list, or
+  Pi's own `mcp.json` checks. The previous content becomes a version in
+  `.mimi/.history/` (workspace files) or `~/.mimi/.history/`; 20 are kept.
+- `DELETE /files` `{ kind: "agent", …, hash }`: the agent becomes a version.
+- `GET /files/versions?kind=…` and `GET /files/version?kind=…&id=…`: to undo,
+  read a version and save it with `PUT`.
+
+Changes apply from the next session.
+
+## `GET /agents/:name/preview?workspace=`
+
+Model, fallback, effective `localOnly`, middlewares, and the text mimi appends
+to Pi's system prompt (the agent's prompt and the notes instruction).
+
+## `GET /accounts`
+
+Each account with `provider`, `auth`, `baseUrl`, `paused`, `local`, and
+`problem`: why its credential is unavailable, or null. Never a key.
+
+## Secrets
+
+`GET /secrets` → `{ initialized, names }`. `PUT /secrets/:name` `{ value }`
+writes or rotates one (409 `identity_missing` before `mimi secret init`).
+`DELETE /secrets/:name`. There is no route that returns a value.
+
+## Skills
+
+- `GET /skills?workspace=` → `skills` (with `folder`, `run`, `scope`) and the
+  agent's pending `proposals`.
+- `POST /skills/:name/run` `{ workspace, args: [] }`: runs the script with no
+  model, like `mimi run`; 202 `{ runId }`, output through the events.
+- `POST /proposals/:name/approve` or `/reject` `{ workspace }`.

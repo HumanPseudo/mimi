@@ -4,7 +4,7 @@ Mimi is an agent harness you open in any folder, like `pi` or `claude`. Each
 folder is a workspace with its own agents, models and MCP servers, kept in
 files. Pi (`@earendil-works/pi-coding-agent`) runs the agents; mimi adds
 accounts and encrypted credentials, routing with fallback, `localOnly`, and a
-shared run history for the CLI and the API.
+shared run history for the CLI, the API and its dashboard.
 
 Cost principle: **manual (0 tokens) → script (0 tokens) → agent (tokens)**.
 
@@ -13,7 +13,8 @@ Cost principle: **manual (0 tokens) → script (0 tokens) → agent (tokens)**.
 ```text
 apps/
   cli/        # mimi: TUI, -p, account, secret, migrate
-  api/        # Hono API over the same core (localhost, optional token)
+  api/        # Hono API over the same core (localhost, token); serves the dashboard
+  web/        # dashboard: plain HTML and JS, no build
 packages/
   core/       # workspace, accounts, secrets, agents, routing, session, history
   shared/     # zod schemas of every config file
@@ -169,15 +170,28 @@ about once and remembered in Pi's own `~/.pi/agent/trust.json`, shared with
 `pi`. Without a terminal nothing is asked or saved: the folder stays untrusted.
 Your personal Pi extensions and global skills never load in mimi.
 
-## API
+## Dashboard and API
 
 ```bash
-MIMI_PASSPHRASE=… MIMI_API_TOKEN=… bun run --cwd apps/api start
+MIMI_PASSPHRASE=… bun run --cwd apps/api start
+# mimi dashboard: http://127.0.0.1:7777/#token=…
 ```
 
-Listens on `127.0.0.1:7777` (`MIMI_API_HOST`, `PORT`). `GET /docs` serves
-Swagger UI. A workspace must have been opened once with `mimi`. See
-`docs/api.md`.
+Open the printed link. The token is new at each start unless you set
+`MIMI_API_TOKEN`; the browser keeps it. The API listens on `127.0.0.1:7777`
+(`MIMI_API_HOST`, `PORT`) and every route needs the token.
+
+The dashboard has a chat, the run history, and an editor for every
+configuration file: agents (with a preview of what mimi adds to the prompt),
+`.mimi/config.json`, `AGENTS.md`, `.mimi/notes.md` (promote a selection to
+`AGENTS.md`), `.pi/mcp.json`, skills and proposals, accounts (pause, credential
+state) and secrets (write and rotate, never read). It saves the same files the
+CLI reads, validated with the same schemas; a file changed elsewhere since you
+opened it is not overwritten, and the previous content is kept as a version you
+can restore. Changes apply from the next session.
+
+A workspace must have been opened once with `mimi`. `GET /docs` serves Swagger
+UI; see `docs/api.md`.
 
 ## Sandboxed lab work
 
