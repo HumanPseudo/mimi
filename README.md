@@ -48,6 +48,8 @@ mimi run list-audio stems              # a skill's script, no model (0 tokens)
 mimi skill list                        # skills and the agent's pending proposals
 mimi usage                             # this month's spend per account and workspace
 mimi budget --usd 5                    # monthly budget of this folder
+mimi index                             # index the documents of .mimi/rag.json (incremental)
+mimi search "garzas 2022"              # what the agent's `search` tool would find
 ```
 
 Coming from the old database: `mimi migrate apps/api/harness.db` writes
@@ -185,6 +187,36 @@ and the dashboard show spend against limits and budgets.
 run without it needs `--confirm-local-only-off` (CLI) or `confirmLocalOnlyOff`
 (API), because the agent can write to `.mimi/`.
 
+## Documents (RAG)
+
+A folder with `.mimi/rag.json` gives the agent a `search` tool that answers
+with file and page, so it can work over many PDFs without pasting them into the
+prompt:
+
+```json
+{
+  "sources": ["refs/**/*.pdf", "notas/**/*.md", "!refs/borradores/**"],
+  "extract": { ".docx": "docx-a-texto" },
+  "chunk": { "strategy": "page", "maxTokens": 800, "overlap": 100 },
+  "embed": { "account": "nvidia", "model": "nvidia/nemotron-3.5-embed-1b", "inputType": true },
+  "retrieve": { "mode": "hybrid", "topK": 8 }
+}
+```
+
+`mimi index` extracts (text files as they are, PDFs with `pdftotext`, or a
+skill whose script prints the text), chunks (`markdown-headings`, `page` or
+`fixed`) and stores everything in `.mimi/cache/rag.db`. Only changed files are
+processed again; changing `chunk` or `extract` rebuilds the index, and changing
+the embedding model re-embeds without extracting. `--full` starts over.
+
+`retrieve.mode` is `grep` (full-text search ranked with BM25; no model, no
+cost), `vector` or `hybrid` (both lists fused by rank); the last two need
+`embed`, which calls the account's OpenAI-compatible `/embeddings`, counts
+towards its spend and limits, and is refused for a remote account when the
+folder is `localOnly` (search then falls back to `grep` and says so). Switching
+modes is an edit of `rag.json` plus `mimi index`. The tool does not reindex by
+itself: run `mimi index` (or Indexar in the dashboard) after adding documents.
+
 ## Trust
 
 A folder with project resources (`.pi/mcp.json`, settings, skills) is asked
@@ -205,7 +237,7 @@ Open the printed link. The token is new at each start unless you set
 
 The dashboard has a chat (where held tool calls wait for Aprobar/Denegar), the
 run history, the month's spend per account and workspace against their limits
-and budgets, and an editor for every configuration file. It edits agents (with a preview of what mimi adds to the prompt),
+and budgets, the folder's documents (index and search), and an editor for every configuration file. It edits agents (with a preview of what mimi adds to the prompt),
 `.mimi/config.json`, `AGENTS.md`, `.mimi/notes.md` (promote a selection to
 `AGENTS.md`), `.pi/mcp.json`, skills and proposals, accounts (pause, credential
 state) and secrets (write and rotate, never read). It saves the same files the

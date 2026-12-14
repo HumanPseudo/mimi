@@ -76,13 +76,14 @@ scripts and chains.
 | 413 | `input_too_large` |
 | 502 | with `wait`: the model answered with an error; the run is stored as `failed` |
 
-## Live runs: chat and scripts
+## Live runs: chat, scripts and indexing
 
 A chat started by `POST /runs` stays open in the API process for more messages,
 and closes after 30 minutes without any (`MIMI_CHAT_IDLE_MS`). Each turn sets
 the run's `status`: `running`, then `done`, `failed` or `cancelled`; another
 message makes it `running` again. Stopping the API marks what is running as
-`cancelled`. `GET /runs/:id` includes `live: { kind, busy }` while it is open.
+`cancelled`. `GET /runs/:id` includes `live: { kind, busy }` while it is open;
+`kind` is `chat`, `skill` or `index`.
 
 - `POST /runs/:id/messages` `{ "input": "…" }`: 202; 409 `run_busy` during a
   turn; 404 `run_not_live` once the session closed (start a new chat).
@@ -122,6 +123,19 @@ API also denies them.
 - `PUT /workspaces/:id/budget` `{ "monthlyUsd": 5, "monthlyTokens": null }`:
   empty or null means no limit; both empty removes the budget.
 
+## Documents (RAG)
+
+- `GET /rag?workspace=` → `{ configured, status }`; `status` has `indexed`,
+  `files`, `failed` (path and error), `chunks`, `embedded`, `embed` and
+  `indexedAt`.
+- `POST /rag/index` `{ workspace, full? }`: 202 `{ runId }`, a live run of kind
+  `index` whose `output` events are the progress; 409 `rag_not_configured`.
+- `GET /rag/search?workspace=&q=&mode=&topK=` → `{ mode, note, hits }`, each hit
+  with `path`, `page`, `heading`, `text`, `score` and `citation`. `mode` defaults
+  to `rag.json`'s; `note` explains a fallback to `grep`. 409 `rag_not_indexed`.
+
+`rag.json` itself is edited as the file kind `rag`.
+
 ## Configuration files
 
 The dashboard edits the same files as the CLI and your editor. A file is named
@@ -136,6 +150,7 @@ by `kind` plus, depending on the kind, `workspace`, `scope` and `name`:
 | `notes` | `.mimi/notes.md` |
 | `mcp` | `.pi/mcp.json` |
 | `skill` | `.pi/skills/<name>/SKILL.md`, or `~/.mimi/steps/<name>/SKILL.md` (`scope=global`) |
+| `rag` | `.mimi/rag.json` |
 
 - `GET /files?kind=…` → `{ exists, content, hash }` (`hash` is null when the
   file does not exist).

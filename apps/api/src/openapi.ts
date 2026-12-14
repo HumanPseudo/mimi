@@ -28,7 +28,7 @@ const workspaceQuery = (required: boolean) => ({
 });
 
 const fileParams = [
-  { name: "kind", in: "query", required: true, schema: { type: "string", enum: ["accounts", "agent", "workspace-config", "agents-md", "notes", "mcp", "skill"] } },
+  { name: "kind", in: "query", required: true, schema: { type: "string", enum: ["accounts", "agent", "workspace-config", "agents-md", "notes", "mcp", "skill", "rag"] } },
   workspaceQuery(false),
   { name: "scope", in: "query", schema: { type: "string", enum: ["workspace", "global"] }, description: "Agents and skills" },
   { name: "name", in: "query", schema: { type: "string" }, description: "Agent name or skill folder" },
@@ -38,7 +38,7 @@ export const openapi = {
   openapi: "3.1.0",
   info: {
     title: "Mimi Harness API",
-    version: "0.4.0",
+    version: "0.5.0",
     description:
       "Workspaces, file-based agents, auditable runs and the dashboard's configuration. Listens on 127.0.0.1 and always needs `Authorization: Bearer <token>`: MIMI_API_TOKEN, or the one printed at startup. See docs/api.md.",
   },
@@ -212,6 +212,30 @@ export const openapi = {
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
         requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { monthlyUsd: { type: ["number", "null"] }, monthlyTokens: { type: ["integer", "null"] } } } } } },
         responses: { 200: ok("{ budget }"), 400: error("Invalid", ["budget_invalid"]) },
+      },
+    },
+    "/rag": {
+      get: { summary: "Whether the folder has rag.json, and its index status", tags: ["rag"], parameters: [{ name: "workspace", in: "query", required: true, schema: { type: "string" } }], responses: { 200: ok("{ configured, status }") } },
+    },
+    "/rag/index": {
+      post: {
+        summary: "Index the folder's documents (incremental; full starts over). A live run of kind index",
+        tags: ["rag"],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["workspace"], properties: { workspace: { type: "string" }, full: { type: "boolean" } } } } } },
+        responses: { 202: ok("{ runId }"), 409: error("No rag.json", ["rag_not_configured"]) },
+      },
+    },
+    "/rag/search": {
+      get: {
+        summary: "Search the index as the agent's search tool does",
+        tags: ["rag"],
+        parameters: [
+          { name: "workspace", in: "query", required: true, schema: { type: "string" } },
+          { name: "q", in: "query", required: true, schema: { type: "string" } },
+          { name: "mode", in: "query", schema: { type: "string", enum: ["grep", "vector", "hybrid"] } },
+          { name: "topK", in: "query", schema: { type: "integer", minimum: 1, maximum: 50 } },
+        ],
+        responses: { 200: ok("{ mode, note, hits }"), 400: error("Invalid", ["q_required", "mode_invalid"]), 409: error("Not indexed yet", ["rag_not_indexed"]) },
       },
     },
     "/proposals/{name}/{action}": {
