@@ -1,97 +1,137 @@
 # Mimi
 
-Mimi is a personal agent dashboard backend for managing role-based AI agents, model routing, and usage tracking.
+Mimi is an agent harness you open in any folder, like `pi` or `claude`. Each
+folder is a workspace with its own agents, models and MCP servers, kept in
+files. Pi (`@earendil-works/pi-coding-agent`) runs the agents; mimi adds
+accounts and encrypted credentials, routing with fallback, `localOnly`, and a
+shared run history for the CLI and the API.
 
-It is built around a Bun + Hono API, Drizzle ORM with SQLite, and a Pi adapter for running tool-enabled agent sessions.
+Cost principle: **manual (0 tokens) → script (0 tokens) → agent (tokens)**.
 
-## What this repository provides
-
-- **Role templates** (`roles`, `role_tools`): reusable defaults for prompts, memory scope, token budgets, and allowed tools.
-- **Agents** (`agents`, `agent_tools`): role-scoped agents with per-agent overrides and approval settings.
-- **Model routing** (`providers`, `provider_accounts`, `ai_models`, `agent_model_policies`): route work across local models and paid APIs by task scope and priority.
-- **Run tracking** (`runs`, `messages`, `tool_calls`, `run_state`): store execution data, tool usage, resumable state, declared target scope, and parent/child run chains.
-- **Sandboxed execution** (Matchlock microVM): run authorized lab commands in a disposable Kali image with a strict network allow-list.
-- **Human-in-the-loop** (`approval_requests`): approval records for sensitive tool calls, routing changes, or budget overrides.
-- **Usage and budgets** (`usage_events`, `budgets`): token/cost/request tracking and limits by scope.
-- **RAG schema** (`knowledge_*`, `retrieval_*`): source/document/chunk/retrieval tables for context retrieval with provenance.
-- **Fine-tuning capture schema** (`training_*`): timestamped sample, dataset, and export tables for improving small local models.
-
-## Repository layout
+## Layout
 
 ```text
 apps/
-  api/                # Hono API + Drizzle schema/migrations/seed
+  cli/        # mimi: TUI, -p, account, secret, migrate
+  api/        # Hono API over the same core (localhost, optional token)
 packages/
-  pi-adapter/         # Pi session adapter
-  shared/             # Shared types/schemas
-docs/
-  api.md              # Endpoint reference and error codes
-  architecture.md     # Components and request lifecycle
-  harness-db-model.md # Database model reference
-  routing.md          # Model routing and NIST scopes
-  pentest-lab.md      # Authorized lab workflow and sandbox rules
-  adr/                # Architecture decisions
-Dockerfile            # Kali rolling lab image (nmap, nikto, gobuster, sqlmap, dirb, whatweb)
+  core/       # workspace, accounts, secrets, agents, routing, session, history
+  shared/     # zod schemas of every config file
+  sandbox/    # Matchlock microVM for the authorized lab
+docs/         # api.md, architecture.md, pentest-lab.md, adr/
 ```
 
-## Quick start
+## Install
 
 ```bash
 bun install
-cp apps/api/.env.example apps/api/.env
-bun run --cwd apps/api db:migrate
-bun run --cwd apps/api db:seed
-bun run dev:api
+ln -s "$PWD/apps/cli/bin/mimi" ~/.local/bin/mimi   # needs `bun` in PATH, or MIMI_BUN=/path/to/bun
 ```
 
-The API listens on `PORT` (default `7777`) and uses `DATABASE_URL` from `apps/api/.env` (default `./harness.db`, resolved relative to `apps/api/`).
+`bin/mimi` starts Bun from mimi's own folder and passes the workspace as
+`--cwd`, so a workspace's `.env` is never loaded into mimi's process.
 
-### Database scripts (`apps/api`)
-
-- `bun run db:migrate` — apply SQL migrations from `apps/api/drizzle` (safe to re-run).
-- `bun run db:seed` — apply `apps/api/seed.sql` (idempotent inserts).
-- `bun run db:reset` — **destructive/local only**: requires `CONFIRM_RESET=1`, refuses `:memory:` and paths outside `apps/api/`, then recreates the DB + migrate + seed.
-
-Example reset:
+## First steps
 
 ```bash
-CONFIRM_RESET=1 bun run --cwd apps/api db:reset
+mimi secret init                       # post-quantum age identity, protected by a passphrase
+mimi account add nvidia --provider nvidia --auth secret:nvidia
+mimi secret set nvidia                 # value is read hidden (or from a pipe); there is no `get`
+mimi account add claude --provider anthropic --auth pi-login   # uses `pi auth login anthropic`
+mimi account check --ping
+
+cd ~/tesis && mimi                     # Pi's TUI, agent `default`
+mimi --agent dev -p "Resume el README"  # one answer and exit
+mimi runs                              # this folder's history
 ```
+
+Coming from the old database: `mimi migrate apps/api/harness.db` writes
+`~/.mimi/accounts.json` and `~/.mimi/agents/*.md` (it never overwrites) and
+offers to encrypt the keys it finds in the environment or the `.env` beside it.
+
+## Files
+
+```text
+~/.mimi/
+├── accounts.json          # accounts, no secrets
+├── models.json            # generated from accounts.json for Pi
+├── identity.age           # age identity (ML-KEM-768 + X25519), encrypted with the passphrase
+├── recipient.txt          # public key: encrypting needs no passphrase
+├── secrets/<name>.age     # one secret per file
+├── agents/<name>.md       # global agents
+├── sessions/              # Pi session files of the CLI
+└── mimi.db                # history (runs, messages, tool calls, usage, secret access)
+
+<workspace>/
+├── AGENTS.md              # your instructions; Pi loads them
+├── .pi/mcp.json           # MCP servers (loaded only if you trust the folder)
+└── .mimi/
+    ├── config.json        # { "agent": "dev", "localOnly": true, "accounts": { "nvidia": "nvidia-u" } }
+    ├── agents/<name>.md   # replaces the global agent of the same name
+    └── notes.md           # the agent's notes; promote what is useful to AGENTS.md
+```
+
+An account (`accounts.json`):
+
+```json
+{
+  "nvidia-u": { "provider": "nvidia", "auth": "env:NVIDIA_API_KEY", "baseUrl": "https://integrate.api.nvidia.com/v1", "models": ["minimaxai/minimax-m3.1-flash"] },
+  "claude":   { "provider": "anthropic", "auth": "pi-login" },
+  "ollama":   { "provider": "ollama", "auth": "none", "baseUrl": "http://127.0.0.1:11434/v1", "models": ["llama3.1"] }
+}
+```
+
+- `auth`: `secret:<name>`, `env:<VAR>`, `pi-login` or `none`. Keys reach Pi in
+  memory (`setRuntimeApiKey`); `env:` variables are removed from the process
+  environment first, so `bash`, MCP servers and `!` commands never see them.
+- With `baseUrl` an account is its own Pi provider (several per provider are
+  fine). Without it, it uses Pi's built-in provider and catalog: one per provider.
+- Local = `baseUrl` on `localhost`, `127.0.0.1` or `::1`. `"paused": true` takes
+  an account out of routing.
+
+An agent (`agents/<name>.md`):
+
+```markdown
+---
+model: nvidia-u/minimaxai/minimax-m3.1-flash
+fallback: [ollama/llama3.1, claude/claude-sonnet-5-5]
+tools: [read, grep, bash]     # omitted: Pi's defaults
+mcp: [reaper]                 # omitted: every server of mcp.json
+localOnly: false
+---
+Prompt, appended to Pi's system prompt.
+```
+
+## Routing
+
+The first usable model of `model → fallback…` wins. A candidate is skipped when
+its account is missing, paused, has no credential, does not know the model, is
+local and not answering, or is not local while the workspace or agent is
+`localOnly`. The run stores the choice and every skip in `routingReason`. Cloud
+errors during a run (429, outages) do not fail over yet.
+
+`localOnly` can be dropped only by the user: after a `localOnly` run, the next
+run without it needs `--confirm-local-only-off` (CLI) or `confirmLocalOnlyOff`
+(API), because the agent can write to `.mimi/`.
+
+## Trust
+
+A folder with project resources (`.pi/mcp.json`, settings, skills) is asked
+about once and remembered in Pi's own `~/.pi/agent/trust.json`, shared with
+`pi`. Without a terminal nothing is asked or saved: the folder stays untrusted.
+Your personal Pi extensions and global skills never load in mimi.
 
 ## API
 
-- `GET /` — health text.
-- `GET /docs` — Swagger UI; `GET /openapi.json` — the OpenAPI 3.1 spec (`apps/api/src/openapi.ts`).
-- `GET /agents/tree` — role → agents hierarchy (read-only). Includes agent id/status/maxSteps, role config, effective config (agent override or role default), model routing (provider/account/model, task scope/priority/mode), and effective tools (agent overrides or inherited role tools). Secret refs (`auth_ref`) are never returned.
-- `POST /test-session` — runs a test Pi session for a role (`{ "roleId"?: string }`).
-- `GET /runs` — recent runs (`?project=<name>` to filter).
-- `GET /runs/:id` — one run with messages, tool calls, usage, and state.
-- `GET /runs/:id/chain` — planner → executor → reviewer chain from any member.
-- `POST /runs` — create and execute a run, optionally inside a Matchlock sandbox.
-
-See `docs/api.md` for request/response schemas and error codes.
-
-Example:
-
 ```bash
-curl http://localhost:7777/agents/tree
+MIMI_PASSPHRASE=… MIMI_API_TOKEN=… bun run --cwd apps/api start
 ```
 
-## Projects
-
-Point the harness at any folder: set `MIMI_PROJECTS_ROOT`, put (or symlink) each
-project under it, and pass `"project": "<folder>"` to `POST /runs`.
-
-- The agent works with the project folder as its working directory, and Pi loads its `AGENTS.md`.
-- `AGENTS.md` is yours. The agent is told to write its notes to `.mimi/notes.md`; promote what is useful.
-- Optional `.mimi/config.json`: `{ "agentId": "agent_dev", "defaultTaskScope": "claude", "localOnly": true }`.
-  With `localOnly`, only `local` providers can serve the run (409 if the agent has none).
-- Runs ignore your personal Pi extensions and skills; only the project's own skills load. Auth still comes from Pi.
-- A project is organisation, not isolation: host `bash`/`edit` can leave the folder. `sandbox` with `project` is rejected for now.
+Listens on `127.0.0.1:7777` (`MIMI_API_HOST`, `PORT`). `GET /docs` serves
+Swagger UI. A workspace must have been opened once with `mimi`. See
+`docs/api.md`.
 
 ## Sandboxed lab work
-
-Build the Kali image and verify Matchlock:
 
 ```bash
 docker build -t mi-lab-tools:latest .   # or: matchlock build -t mi-lab-tools:latest .
@@ -99,100 +139,15 @@ matchlock diagnose
 bun run --cwd apps/api sandbox:smoke
 ```
 
-If the Docker CLI targets a rootless socket that is not running, use
-`DOCKER_HOST=unix:///var/run/docker.sock` for a system daemon.
+Only against systems you own or are authorized to test; read
+`docs/pentest-lab.md`. A sandboxed run requires `targetScope`, every allowed
+host must be inside it, and chained runs can only narrow their parent's scope.
 
-Then require a scope and allow-list on the run:
-
-```bash
-curl -sS -X POST http://localhost:7777/runs \
-  -H 'content-type: application/json' \
-  -d '{
-    "agentId": "agent_sec",
-    "taskScope": "nist_execution",
-    "targetScope": "192.168.56.0/24 (local lab)",
-    "input": "Scan 192.168.56.10 for open services.",
-    "sandbox": { "image": "mi-lab-tools:latest", "allowHosts": ["192.168.56.10"] }
-  }'
-```
-
-Global wildcards are rejected, and every host must appear in `targetScope`.
-Use this only against systems you own or are authorized to test. Read
-`docs/pentest-lab.md` before running the planner/executor/reviewer loop.
-
-## Database
-
-The API uses SQLite (`DATABASE_URL`, defaults to `./harness.db`) with Drizzle schema definitions in `apps/api/src/db/schemas`.
-
-Migrations live in `apps/api/drizzle`. The seed file (`apps/api/seed.sql`) includes:
-- base tools and role templates
-- one default agent per role
-- sample provider accounts/models (local Ollama + OpenAI API)
-- routing policy examples
-- budget examples
-
-## Extend the schema (add a new table)
-
-Example: add a `run_notes` table to store manual notes attached to a run.
-
-### 1. Create a schema file
-
-Create `apps/api/src/db/schemas/run-notes.ts`:
-
-```ts
-import { sqliteTable, text, integer, index } from "drizzle-orm/sqlite-core";
-import { runs } from "./runs";
-
-export const runNotes = sqliteTable(
-  "run_notes",
-  {
-    id: text("id").primaryKey(),
-    runId: text("run_id")
-      .notNull()
-      .references(() => runs.id),
-    content: text("content").notNull(),
-    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
-    updatedAt: integer("updated_at", { mode: "timestamp_ms" }),
-  },
-  (table) => [index("run_notes_run_id_idx").on(table.runId)],
-);
-```
-
-### 2. Export the schema
-
-Add the export to `apps/api/src/db/schema.ts`:
-
-```ts
-export * from "./schemas/run-notes";
-```
-
-### 3. Generate a migration
+## Checks
 
 ```bash
-cd apps/api
-bunx drizzle-kit generate --name add_run_notes
+bun test
+(cd packages/core && ../../node_modules/.bin/tsc --noEmit -p .)
+(cd apps/cli && ../../node_modules/.bin/tsc --noEmit -p .)
+(cd apps/api && ../../node_modules/.bin/tsc --noEmit -p .)
 ```
-
-This creates a new SQL migration in `apps/api/drizzle/` and updates the Drizzle meta files.
-
-### 4. (Optional) Add seed data
-
-If the table needs initial data, add `INSERT` statements to `apps/api/seed.sql`.
-
-### 5. Use the table in the API
-
-Import it from `apps/api/src/db/schema.ts` and query it with Drizzle:
-
-```ts
-import { db } from "./db";
-import { runNotes } from "./db/schema";
-
-await db.insert(runNotes).values({
-  id: "note_1",
-  runId: "run_1",
-  content: "Reviewed output before approval.",
-  createdAt: new Date(),
-});
-```
-
-For the full schema, see `docs/harness-db-model.md`.
