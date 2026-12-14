@@ -35,6 +35,11 @@ import {
   monthOf,
   spendByAccount,
   spendByWorkspace,
+  indexWorkspace,
+  searchWorkspace,
+  embedAccess,
+  citation,
+  hasRag,
 } from "@harness/core";
 import { AccountSchema, NameSchema, type Account } from "@harness/shared";
 import { desc, eq } from "drizzle-orm";
@@ -64,6 +69,8 @@ const HELP = `mimi: agentes por carpeta
   mimi skill list | approve <n> | reject <n>  skills y propuestas del agente
   mimi usage [--month AAAA-MM]              gasto del mes por cuenta y por workspace, frente a límites
   mimi budget [--usd <n>] [--tokens <n>] [--clear]  presupuesto mensual de esta carpeta
+  mimi index [--full]                       indexa las fuentes de .mimi/rag.json (solo lo que cambió)
+  mimi search <texto> [--mode grep|vector|hybrid]  busca en el índice, como la herramienta search
 
   --confirm-local-only-off   acepta abrir sin localOnly tras un run localOnly
   MIMI_PASSPHRASE            frase de paso sin preguntar (se borra del entorno al leerla)`;
@@ -91,6 +98,8 @@ const { values: flags, positionals } = parseArgs({
     usd: { type: "string" },
     tokens: { type: "string" },
     clear: { type: "boolean" },
+    full: { type: "boolean" },
+    mode: { type: "string" },
     help: { type: "boolean", short: "h" },
   },
 });
@@ -120,6 +129,8 @@ async function main() {
   if (cmd === "skill") return skill(sub, name);
   if (cmd === "usage") return usage();
   if (cmd === "budget") return budget();
+  if (cmd === "index") return index();
+  if (cmd === "search") return search(positionals.slice(1).join(" "));
   if (cmd === "migrate") return migrate(sub ?? fail("uso: mimi migrate <ruta a harness.db>"));
   fail(`orden desconocida: ${cmd}\n\n${HELP}`);
 }
@@ -242,6 +253,34 @@ function budget() {
   }
   const b = getBudget(db, id);
   console.log(b ? `Presupuesto mensual: ${b.monthlyUsd !== null ? usd(b.monthlyUsd) : "sin límite en $"} · ${b.monthlyTokens !== null ? `${b.monthlyTokens} tokens` : "sin límite de tokens"}` : "Sin presupuesto.");
+}
+
+const noRag = () => fail("esta carpeta no tiene .mimi/rag.json (ver README: RAG)");
+
+async function index() {
+  if (!hasRag(cwd)) noRag();
+  try {
+    const { stats } = await indexWorkspace({ history: getHistory(), workspace: loadWorkspace(cwd), access: embedAccess(askPassphrase), full: flags.full, onProgress: (l) => process.stdout.write(l) });
+    process.exit(stats.failed ? 1 : 0);
+  } catch (error) {
+    fail(error instanceof ConfigError ? error.message : error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function search(query: string) {
+  if (!hasRag(cwd)) noRag();
+  if (!query) fail("uso: mimi search <texto>");
+  if (flags.mode && !["grep", "vector", "hybrid"].includes(flags.mode)) fail("--mode: grep, vector o hybrid");
+  const workspace = loadWorkspace(cwd);
+  try {
+    const r = await searchWorkspace({ history: getHistory(), workspace, query, mode: flags.mode as any, localOnly: Boolean(workspace.config.localOnly), access: embedAccess(askPassphrase) });
+    if (r.note) console.error(`mimi: ${r.note}`);
+    for (const [i, h] of r.hits.entries()) console.log(`[${i + 1}] ${citation(h)}  (${r.mode} ${h.score.toFixed(3)})\n${h.text.slice(0, 400)}\n`);
+    if (!r.hits.length) console.log("Sin resultados.");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    fail(message === "rag_not_indexed" ? "aún no hay índice: mimi index" : message);
+  }
 }
 
 function agents() {

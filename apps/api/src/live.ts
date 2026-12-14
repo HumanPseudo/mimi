@@ -1,4 +1,4 @@
-import { finishRun, getHistory, redactDeep, redactText, reopenRun, runSkill, textOf, type ApprovalRow, type OpenSession, type Workspace } from "@harness/core";
+import { embedAccess, finishRun, getHistory, indexWorkspace, redactDeep, redactText, reopenRun, runSkill, textOf, type ApprovalRow, type OpenSession, type Workspace } from "@harness/core";
 
 /**
  * Runs that are still in this process: a chat whose Pi session stays open for
@@ -11,7 +11,7 @@ export type LiveEvent = Record<string, unknown> & { type: string };
 
 export type LiveRun = {
   id: string;
-  kind: "chat" | "skill";
+  kind: "chat" | "skill" | "index";
   busy: boolean;
   status: RunStatus;
   error?: string;
@@ -123,22 +123,29 @@ export function announceApproval(row: ApprovalRow) {
   if (run) emit(run, { type: "approval", id: row.id, toolName: row.toolName, args: JSON.parse(row.argsJson ?? "{}"), reason: row.reason });
 }
 
-/** Starts a skill script; resolves with its run id once it is running. */
-export function startSkill(workspace: Workspace, name: string, args: string[]): Promise<string> {
+type TaskHooks = { onStart(runId: string): void; onOutput(chunk: string): void; signal: AbortSignal };
+
+/**
+ * A task with output and no model (a skill's script, an index): resolves with
+ * its run id once it is running; the output and the end arrive as events.
+ * `work` resolves with the final status of the run it recorded.
+ */
+function startTask(kind: LiveRun["kind"], work: (hooks: TaskHooks) => Promise<{ status: RunStatus; error?: string }>): Promise<string> {
   const controller = new AbortController();
   let run: LiveRun | undefined;
+  const end = (status: RunStatus, error?: string) => {
+    if (!run) return;
+    run.busy = false;
+    setStatus(run, status, error);
+    setTimeout(() => live.delete(run!.id), 60_000); // late clients still get the output for a minute
+  };
   return new Promise((resolve, reject) => {
-    runSkill({
-      db: getHistory(),
-      workspace,
-      name,
-      args,
-      source: "api",
+    work({
       signal: controller.signal,
       onStart(id) {
         run = {
           id,
-          kind: "skill",
+          kind,
           busy: true,
           status: "running",
           log: "",
@@ -147,7 +154,7 @@ export function startSkill(workspace: Workspace, name: string, args: string[]): 
           async close() {
             if (run!.busy) {
               controller.abort();
-              finishRun(getHistory(), id, { status: "cancelled" }); // the process may exit before the script does
+              finishRun(getHistory(), id, { status: "cancelled" }); // the process may exit before the task does
             }
             live.delete(id);
           },
@@ -162,17 +169,28 @@ export function startSkill(workspace: Workspace, name: string, args: string[]): 
         emit(run, { type: "output", text });
       },
     })
-      .then(({ exitCode }) => {
-        if (!run) return;
-        run.busy = false;
-        const status = controller.signal.aborted ? "cancelled" : exitCode === 0 ? "done" : "failed";
-        setStatus(run, status, status === "failed" ? `exit ${exitCode}` : undefined);
-        // Late clients still get the output for a minute.
-        setTimeout(() => live.delete(run!.id), 60_000);
-      })
-      .catch(reject);
+      .then(({ status, error }) => end(controller.signal.aborted ? "cancelled" : status, error))
+      .catch((e) => {
+        const message = e instanceof Error ? e.message : String(e);
+        if (run) end(controller.signal.aborted ? "cancelled" : "failed", message);
+        else reject(e);
+      });
   });
 }
+
+/** A skill's script, like `mimi run`. */
+export const startSkill = (workspace: Workspace, name: string, args: string[]) =>
+  startTask("skill", async ({ onStart, onOutput, signal }) => {
+    const { exitCode } = await runSkill({ db: getHistory(), workspace, name, args, source: "api", signal, onStart, onOutput });
+    return exitCode === 0 ? { status: "done" } : { status: "failed", error: `exit ${exitCode}` };
+  });
+
+/** `mimi index` for the folder's .mimi/rag.json. */
+export const startIndex = (workspace: Workspace, full: boolean) =>
+  startTask("index", async ({ onStart, onOutput, signal }) => {
+    const { stats } = await indexWorkspace({ history: getHistory(), workspace, access: embedAccess(), full, source: "api", onStart, onProgress: onOutput, signal });
+    return stats.failed ? { status: "failed", error: `${stats.failed} archivos con error` } : { status: "done" };
+  });
 
 /** On shutdown: stop what is running and record it. */
 export async function closeAll() {

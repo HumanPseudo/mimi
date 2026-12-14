@@ -3,6 +3,11 @@ import { basename } from "node:path";
 import {
   approveProposal,
   CONFIG_FILE_KINDS,
+  citation,
+  embedAccess,
+  hasRag,
+  ragStatus,
+  searchWorkspace,
   decideApproval,
   getBudget,
   listApprovals,
@@ -36,7 +41,7 @@ import {
   type ConfigFileRef,
 } from "@harness/core";
 import { NameSchema } from "@harness/shared";
-import { startSkill } from "../live";
+import { startIndex, startSkill } from "../live";
 
 /** The dashboard's screens: every one reads and writes the same files as the CLI (D9). */
 export const configRoute = new Hono();
@@ -256,4 +261,47 @@ configRoute.post("/approvals/:id", async (c) => {
   if (typeof b.approve !== "boolean") throw new HttpError(400, "approve_required");
   if (!decideApproval(c.req.param("id"), b.approve)) throw new HttpError(409, "approval_not_pending");
   return c.json({ ok: true });
+});
+
+// --- RAG: the folder's index (.mimi/rag.json, edited through /files kind=rag) ---
+
+configRoute.get("/rag", (c) => {
+  const ws = workspaceOf(c.req.query("workspace"));
+  return c.json({ ok: true, configured: hasRag(ws.path), status: ragStatus(ws.path) });
+});
+
+/** Indexes in the background like a skill run: 202 with runId, output through /runs/{id}/events. */
+configRoute.post("/rag/index", async (c) => {
+  const b = await body(c);
+  const ws = workspaceOf(b.workspace);
+  if (!hasRag(ws.path)) throw new HttpError(409, "rag_not_configured");
+  try {
+    return c.json({ ok: true, runId: await startIndex(loadWorkspace(ws.path), b.full === true) }, 202);
+  } catch (error) {
+    throw new HttpError(400, error instanceof Error ? error.message : String(error));
+  }
+});
+
+configRoute.get("/rag/search", async (c) => {
+  const ws = workspaceOf(c.req.query("workspace"));
+  const query = c.req.query("q")?.trim();
+  if (!query) throw new HttpError(400, "q_required");
+  const mode = c.req.query("mode");
+  if (mode && !["grep", "vector", "hybrid"].includes(mode)) throw new HttpError(400, "mode_invalid");
+  const workspace = loadWorkspace(ws.path);
+  try {
+    const r = await searchWorkspace({
+      history: getHistory(),
+      workspace,
+      query,
+      mode: mode as "grep" | "vector" | "hybrid" | undefined,
+      topK: Number(c.req.query("topK")) || undefined,
+      localOnly: Boolean(workspace.config.localOnly),
+      access: embedAccess(),
+    });
+    return c.json({ ok: true, mode: r.mode, note: r.note, hits: r.hits.map((h) => ({ ...h, citation: citation(h) })) });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new HttpError(message === "rag_not_indexed" ? 409 : 400, message);
+  }
 });

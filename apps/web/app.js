@@ -14,6 +14,8 @@ const main = document.getElementById("main");
 const wsSelect = document.getElementById("workspace");
 let cleanups = [];
 const onLeave = (fn) => cleanups.push(fn);
+/** Replaces the screen; nested arrays and empty values are allowed, as in h(). */
+const render = (...kids) => main.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false && k !== ""));
 
 // --- Helpers ---
 
@@ -309,7 +311,7 @@ async function chatScreen(runId) {
   });
 
   const head = h("div", { class: "row" }, runId ? h("span", { class: "muted mono" }, runId) : agentSel, h("button", { onclick: () => (location.hash = "#/chat") }, "Nuevo chat"), runId ? h("a", { href: `#/runs/${runId}` }, "detalle") : "");
-  main.replaceChildren(h("h2", {}, "Chat"), head, list, input, h("div", { class: "row" }, send, cancel, info));
+  render(h("h2", {}, "Chat"), head, list, input, h("div", { class: "row" }, send, cancel, info));
 
   if (runId) {
     const r = await api("GET", `/runs/${runId}`);
@@ -337,7 +339,7 @@ async function runsScreen() {
       h("td", {}, short(run.input, 100)),
     ),
   );
-  main.replaceChildren(
+  render(
     h("h2", {}, "Historial"),
     h("div", { class: "row" }, h("button", { onclick: route }, "Actualizar"), h("span", { class: "muted" }, "Los 50 últimos de este workspace, del CLI y de la API.")),
     h("table", {}, h("tr", {}, ...["Inicio", "Estado", "Agente", "Modelo", "Entrada"].map((t) => h("th", {}, t))), rows),
@@ -366,13 +368,13 @@ async function runScreen(id) {
   if (r.live?.kind === "chat") actions.append(h("a", { href: `#/chat/${id}` }, "Abrir en el chat"));
   if (r.live?.busy) actions.append(h("button", { class: "danger", onclick: () => api("POST", `/runs/${id}/cancel`).then(() => setTimeout(route, 300)) }, "Cancelar"));
 
-  main.replaceChildren(
+  render(
     h("h2", {}, run.title ?? `Run ${run.id}`),
     actions,
     h("table", { class: "panel" }, fields.map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", {}, v)))),
     h("h3", {}, "Entrada"),
     h("pre", { class: "panel" }, run.input ?? ""),
-    h("h3", {}, run.title?.startsWith("skill:") ? "Salida" : "Última respuesta"),
+    h("h3", {}, run.title?.startsWith("skill:") || run.title === "index" ? "Salida" : "Última respuesta"),
     h("div", { class: "panel" }, out),
     r.messages.length ? [h("h3", {}, `Mensajes (${r.messages.length})`), r.messages.map((m) => h("details", { class: "panel" }, h("summary", {}, `${m.seq}. ${m.role}  ${short(m.content, 80)}`), h("pre", {}, m.content ?? "")))] : "",
     r.toolCalls.length
@@ -390,8 +392,8 @@ async function runScreen(id) {
     r.usageEvents.length ? [h("h3", {}, "Uso"), h("div", { class: "panel mono" }, `${usage.input} tokens de entrada · ${usage.output} de salida · $${usage.cost.toFixed(4)}`)] : "",
   );
 
-  // A skill still running: its output arrives live.
-  if (r.live?.kind === "skill") {
+  // A skill or an index still running: its output arrives live.
+  if (r.live && r.live.kind !== "chat") {
     follow(`/runs/${id}/events`, (e) => {
       if (e.type === "status" && e.log != null) out.textContent = e.log;
       if (e.type === "output") out.textContent += e.text;
@@ -413,7 +415,7 @@ async function agentsScreen(scope, name) {
     h("p", { class: "muted" }, "Uno del workspace sustituye entero al global del mismo nombre."),
   );
   if (!name) {
-    main.replaceChildren(h("h2", {}, "Agentes"), h("div", { class: "cols" }, side, h("p", { class: "muted" }, "Elige un agente.")));
+    render(h("h2", {}, "Agentes"), h("div", { class: "cols" }, side, h("p", { class: "muted" }, "Elige un agente.")));
     return;
   }
   const ref = { kind: "agent", scope, name, workspace: workspace() };
@@ -437,7 +439,7 @@ async function agentsScreen(scope, name) {
     await api("DELETE", "/files", { ...ref, hash: editor.hash });
     location.hash = "#/agents";
   });
-  main.replaceChildren(
+  render(
     h("h2", {}, `Agente ${name} `, h("span", { class: "badge" }, scope === "global" ? "~/.mimi/agents" : ".mimi/agents")),
     h("div", { class: "cols" }, side, h("div", {}, editor.el, h("div", { class: "row" }, del), h("h3", {}, "Vista previa"), preview)),
   );
@@ -482,7 +484,7 @@ async function workspaceScreen(tab = "config") {
       msg,
     );
   }
-  main.replaceChildren(
+  render(
     h("h2", {}, "Workspace"),
     h("div", { class: "tabs" }, Object.entries(WS_TABS).map(([k, v]) => h("a", { href: `#/workspace/${k}`, class: k === tab ? "active" : "" }, v.label))),
     h("p", { class: "muted" }, t.help),
@@ -494,7 +496,7 @@ async function workspaceScreen(tab = "config") {
 async function skillsScreen(scope, folder) {
   if (folder) {
     const editor = fileEditor({ kind: "skill", scope, name: folder, workspace: workspace() });
-    main.replaceChildren(h("h2", {}, `Skill ${folder} `, h("span", { class: "badge" }, scope === "global" ? "~/.mimi/steps" : ".pi/skills")), h("p", {}, h("a", { href: "#/skills" }, "← skills")), editor.el);
+    render(h("h2", {}, `Skill ${folder} `, h("span", { class: "badge" }, scope === "global" ? "~/.mimi/steps" : ".pi/skills")), h("p", {}, h("a", { href: "#/skills" }, "← skills")), editor.el);
     return;
   }
   const r = await api("GET", `/skills?${qs({ workspace: workspace() })}`);
@@ -523,7 +525,7 @@ async function skillsScreen(scope, folder) {
     const alertRow = h("span");
     return h("tr", {}, h("td", {}, p.name), h("td", {}, p.description), h("td", { class: "mono" }, p.run ?? ""), h("td", {}, h("div", { class: "row" }, h("button", { class: "primary", onclick: () => act("approve") }, "Aprobar"), confirmButton("Rechazar", () => act("reject")), alertRow)));
   });
-  main.replaceChildren(
+  render(
     h("h2", {}, "Skills"),
     h("p", { class: "muted" }, "Un script se ejecuta sin modelo (0 tokens) y queda en el historial, igual que mimi run."),
     rows.length ? h("table", {}, h("tr", {}, ...["Nombre", "Dónde", "Descripción", "Ejecutar"].map((t) => h("th", {}, t))), rows) : h("p", { class: "muted" }, "No hay skills en .pi/skills ni en ~/.mimi/steps."),
@@ -572,7 +574,7 @@ async function accountsScreen() {
     }
   };
   const editor = fileEditor({ kind: "accounts" }, { template: "{\n}\n", onSaved: loadTable });
-  main.replaceChildren(
+  render(
     h("h2", {}, "Cuentas"),
     table,
     h("h3", {}, "~/.mimi/accounts.json"),
@@ -585,7 +587,7 @@ async function accountsScreen() {
 async function secretsScreen() {
   const r = await api("GET", "/secrets");
   if (!r.initialized) {
-    main.replaceChildren(h("h2", {}, "Secretos"), h("p", {}, "Todavía no hay identidad. Créala en una terminal con ", h("code", {}, "mimi secret init"), " (pide una frase de paso)."));
+    render(h("h2", {}, "Secretos"), h("p", {}, "Todavía no hay identidad. Créala en una terminal con ", h("code", {}, "mimi secret init"), " (pide una frase de paso)."));
     return;
   }
   const name = h("input", { placeholder: "nombre" });
@@ -603,7 +605,7 @@ async function secretsScreen() {
       msg.textContent = e.message;
     }
   };
-  main.replaceChildren(
+  render(
     h("h2", {}, "Secretos"),
     h("p", { class: "muted" }, "Cifrados con age post-cuántico en ~/.mimi/secrets/. Se pueden escribir, rotar y quitar; nunca leer."),
     h(
@@ -665,7 +667,7 @@ async function usageScreen(ym) {
     );
   };
 
-  main.replaceChildren(
+  render(
     h("h2", {}, "Gasto"),
     h("div", { class: "row" }, monthInput, h("span", { class: "muted" }, `Total: ${money(total.cost)} · ${tokens(total.tokens)} tokens`)),
     h("p", { class: "muted" }, "El coste sale del catálogo de Pi o del campo cost de los modelos de la cuenta; las cuentas gratuitas o de suscripción pueden mostrar $0 o un coste equivalente. Superar un límite de cuenta pasa al siguiente modelo de la cadena; agotar el presupuesto de un workspace detiene sus runs."),
@@ -691,11 +693,66 @@ async function usageScreen(ym) {
   );
 }
 
+const RAG_TEMPLATE = `{
+  "sources": ["refs/**/*.pdf", "notas/**/*.md"],
+  "chunk": { "strategy": "markdown-headings", "maxTokens": 800, "overlap": 100 },
+  "retrieve": { "mode": "grep", "topK": 8 }
+}
+`;
+
+async function ragScreen() {
+  const r = await api("GET", `/rag?${qs({ workspace: workspace() })}`);
+  const st = r.status;
+  const msg = h("span", { class: "error" });
+  const index = (full) =>
+    api("POST", "/rag/index", { workspace: workspace(), full }).then(
+      (x) => (location.hash = `#/runs/${x.runId}`),
+      (e) => (msg.textContent = e.message),
+    );
+  const status = !r.configured
+    ? h("p", { class: "muted" }, "Esta carpeta no tiene .mimi/rag.json. Créalo abajo: qué archivos (sources), cómo trocearlos y cómo buscar.")
+    : !st.indexed
+      ? h("p", { class: "warn" }, "Aún no hay índice.")
+      : h(
+          "div",
+          { class: "panel mono" },
+          `${st.files} archivos · ${st.chunks} fragmentos · ${st.embedded} con embedding${st.embed ? ` (${st.embed})` : ""} · indexado ${fmtDate(st.indexedAt)}`,
+          st.failed.length ? h("details", {}, h("summary", { class: "error" }, `${st.failed.length} archivos con error`), h("pre", {}, st.failed.map((f) => `${f.path}: ${f.error}`).join("\n"))) : "",
+        );
+
+  const q = h("input", { placeholder: "buscar en los documentos…", size: 50 });
+  const mode = h("select", {}, h("option", { value: "" }, "modo de rag.json"), ...["grep", "vector", "hybrid"].map((m) => h("option", { value: m }, m)));
+  const results = h("div");
+  const search = async () => {
+    if (!q.value.trim()) return;
+    try {
+      const x = await api("GET", `/rag/search?${qs({ workspace: workspace(), q: q.value, mode: mode.value })}`);
+      results.replaceChildren(
+        h("p", { class: "muted" }, `${x.hits.length} resultados · ${x.mode}`, x.note ? h("span", { class: "warn" }, ` · ${x.note}`) : ""),
+        ...x.hits.map((hit, i) => h("details", { class: "panel", open: i === 0 }, h("summary", {}, `[${i + 1}] ${hit.citation}`, h("span", { class: "muted" }, `  ${hit.score.toFixed(3)}`)), h("pre", {}, hit.text))),
+      );
+    } catch (e) {
+      results.replaceChildren(h("p", { class: "error" }, e.data.error === "rag_not_indexed" ? "Aún no hay índice: pulsa Indexar." : e.message));
+    }
+  };
+  q.addEventListener("keydown", (e) => e.key === "Enter" && search());
+
+  render(
+    h("h2", {}, "Documentos"),
+    h("p", { class: "muted" }, "El agente busca aquí con la herramienta search y cita archivo y página. Indexar solo procesa lo que cambió; los embeddings gastan de la cuenta indicada en embed."),
+    status,
+    r.configured ? h("div", { class: "row" }, h("button", { class: "primary", onclick: () => index(false) }, "Indexar"), h("button", { onclick: () => index(true) }, "Reindexar todo"), msg) : "",
+    r.configured ? [h("h3", {}, "Buscar (sin modelo en modo grep)"), h("div", { class: "row" }, q, mode, h("button", { onclick: search }, "Buscar")), results] : "",
+    h("h3", {}, ".mimi/rag.json"),
+    fileEditor({ kind: "rag", workspace: workspace() }, { template: RAG_TEMPLATE, onSaved: () => setTimeout(route, 300) }).el,
+  );
+}
+
 // --- Shell: token, workspaces, router ---
 
 function showLogin() {
   const input = h("input", { type: "password", placeholder: "token", size: 40 });
-  main.replaceChildren(
+  render(
     h("h2", {}, "Token"),
     h("p", {}, "Abre el enlace que imprime la API al arrancar (", h("code", {}, "…/#token=…"), "), o pega aquí el token."),
     h("div", { class: "row" }, input, h("button", { class: "primary", onclick: () => (localStorage.setItem("mimi.token", input.value.trim()), start()) }, "Entrar")),
@@ -713,14 +770,14 @@ wsSelect.addEventListener("change", () => {
   route();
 });
 
-const NEEDS_WORKSPACE = new Set(["chat", "runs", "agents", "workspace", "skills"]);
+const NEEDS_WORKSPACE = new Set(["chat", "runs", "agents", "workspace", "skills", "rag"]);
 
 async function route() {
   for (const fn of cleanups.splice(0)) fn();
   const [screen = "chat", a, b] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   for (const link of document.querySelectorAll("nav a")) link.classList.toggle("active", link.getAttribute("href").split("/")[1] === screen);
   if (NEEDS_WORKSPACE.has(screen) && !workspace()) {
-    main.replaceChildren(h("h2", {}, "Sin workspaces"), h("p", {}, "Abre ", h("code", {}, "mimi"), " una vez en una carpeta para registrarla, y recarga."));
+    render(h("h2", {}, "Sin workspaces"), h("p", {}, "Abre ", h("code", {}, "mimi"), " una vez en una carpeta para registrarla, y recarga."));
     return;
   }
   try {
@@ -731,10 +788,11 @@ async function route() {
     else if (screen === "skills") await skillsScreen(a, b);
     else if (screen === "accounts") await accountsScreen();
     else if (screen === "usage") await usageScreen(a);
+    else if (screen === "rag") await ragScreen();
     else if (screen === "secrets") await secretsScreen();
     else location.hash = "#/chat";
   } catch (e) {
-    if (e.status !== 401) main.replaceChildren(h("p", { class: "error" }, e.message));
+    if (e.status !== 401) render(h("p", { class: "error" }, e.message));
   }
 }
 
