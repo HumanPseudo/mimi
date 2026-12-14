@@ -26,12 +26,16 @@ import { startSandbox, type SandboxConfig, type SandboxRuntime } from "@harness/
 import type { Account, AccountsFile } from "@harness/shared";
 import { isLocalAccount, loadAccounts, modelsPath, takeEnvKeys, writeModelsJson } from "./accounts";
 import { loadAgent, type Agent } from "./agents";
+import { awaitApproval, type ApprovalRow } from "./approvals";
 import { DEFAULT_MIDDLEWARES, resolveMiddlewares } from "./middleware";
 import { addSecretValue } from "./redact";
 import { proposeSkillExtension } from "./skills";
 import { mimiHome } from "./files";
 import { finishRun, lastRunWasLocalOnly, logSecretAccess, openHistory, recordSession, registerWorkspace, startRun, type History } from "./history";
 import { pickRoute, type Route } from "./routing";
+import { accountOverLimit, workspaceOverBudget } from "./usage";
+import { eq } from "drizzle-orm";
+import { tables } from "./history";
 import { hasSecret, Vault } from "./secrets";
 import { loadWorkspace, NOTES_INSTRUCTION, type Workspace } from "./workspace";
 
@@ -65,6 +69,11 @@ export type OpenSessionOptions = {
   /** Pi session files: persisted (CLI) or in memory (API). */
   persistSessions?: boolean;
   sandbox?: SandboxConfig | null;
+  /**
+   * Set by a client that can approve outside a terminal (the API): tool calls
+   * that need approval wait for a decision instead of being blocked.
+   */
+  onApprovalRequest?: (request: ApprovalRow) => void;
   run?: { title?: string | null; parentRunId?: string | null; targetScope?: string | null; meta?: Record<string, unknown> };
 };
 
@@ -79,6 +88,8 @@ export type OpenSession = {
   sandbox: SandboxRuntime | null;
   /** The run of the active Pi session (a new run after /new, /resume or /fork). */
   runId(): string;
+  /** Why mimi stopped the last turn (workspace budget, or every account over its limit), or null. */
+  limitStop(): string | null;
   close(status?: "done" | "failed" | "cancelled", error?: string): Promise<void>;
 };
 
@@ -98,24 +109,29 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
 
   const db = getHistory();
   const workspaceId = registerWorkspace(db, workspace);
+  const overBudget = workspaceOverBudget(db, workspaceId);
+  if (overBudget) throw new SessionError("budget_exceeded", overBudget);
   // .mimi/ is writable by the agent: dropping localOnly must come from the user.
   if (!localOnly && !opts.confirmLocalOnlyOff && lastRunWasLocalOnly(db, workspaceId)) {
     throw new SessionError("local_only_downgrade");
   }
 
   const modelRuntime = await createModelRuntime(accounts);
-  const usable = (name: string, account: Account) => credentialProblem(account, modelRuntime);
   const chain = chainOf(agent);
   const down = await unreachableLocalAccounts(accounts, chain, workspace.config.accounts);
-  const picked = pickRoute({
-    chain,
-    accounts,
-    workspace: workspace.config,
-    localOnly,
-    credential: (name, account, modelId) =>
-      (down.has(name) ? "no responde" : null) ??
-      usable(name, account) ?? (modelRuntime.getModel(account.baseUrl ? name : account.provider, modelId) ? null : "modelo desconocido"),
-  });
+  const route = () =>
+    pickRoute({
+      chain,
+      accounts,
+      workspace: workspace.config,
+      localOnly,
+      credential: (name, account, modelId) =>
+        (down.has(name) ? "no responde" : null) ??
+        credentialProblem(account, modelRuntime) ??
+        (modelRuntime.getModel(account.baseUrl ? name : account.provider, modelId) ? null : "modelo desconocido") ??
+        accountOverLimit(db, name, account),
+    });
+  const picked = route();
   if (!picked.ok) throw new SessionError(picked.error, picked.skipped);
 
   // The chosen account may ask for the passphrase; fallbacks get a secret only if the vault is already open.
@@ -123,9 +139,40 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
   await deliverKeys(modelRuntime, accounts, chain.map((ref) => ref.slice(0, ref.indexOf("/"))));
 
   // Order: the listed middlewares, mimi's tools, Pi's MCP stack, then redact (last on every hook).
-  const middlewares = await resolveMiddlewares(agent.middlewares ?? workspace.config.middlewares ?? DEFAULT_MIDDLEWARES);
+  let currentRun = "";
+  let limitStop: string | null = null;
+  const piToAccount = new Map(Object.entries(accounts).map(([n, a]) => [a.baseUrl ? n : a.provider, n]));
+  const middlewares = await resolveMiddlewares(agent.middlewares ?? workspace.config.middlewares ?? DEFAULT_MIDDLEWARES, {
+    approve: opts.onApprovalRequest ? (req) => awaitApproval(db, currentRun || null, req, opts.onApprovalRequest) : undefined,
+  });
   const redactLast = middlewares.pop()!;
-  const extensions = [...middlewares, proposeSkillExtension(), createCodemodeExtension(), createToolSearchExtension(), mcpExtension(agent), redactLast];
+  // Limits are checked before every turn, not only at routing: a long session can cross them.
+  const limits: ExtensionFactory = (pi) => {
+    pi.on("agent_start", () => void (limitStop = null));
+    pi.on("turn_start", async (_event, ctx) => {
+      const stop = (why: string) => {
+        limitStop = why;
+        if (ctx.hasUI) ctx.ui.notify(`mimi: ${why}`, "error");
+        ctx.abort();
+      };
+      const budget = workspaceOverBudget(db, workspaceId);
+      if (budget) return stop(budget);
+      const account = ctx.model ? piToAccount.get(ctx.model.provider) : undefined;
+      const over = account && accounts[account] ? accountOverLimit(db, account, accounts[account]) : null;
+      if (!over) return;
+      const next = route();
+      const model = next.ok ? modelRuntime.getModel(next.route.piProvider, next.route.modelId) : undefined;
+      if (!next.ok || !model || !(await pi.setModel(model))) return stop(`${account}: ${over}; no queda otra cuenta en la cadena`);
+      const note = `${account}: ${over} → ${next.route.account}/${next.route.modelId}`;
+      const row = db.select({ reason: tables.runs.routingReason }).from(tables.runs).where(eq(tables.runs.id, currentRun)).get();
+      db.update(tables.runs)
+        .set({ account: next.route.account, model: next.route.modelId, routingReason: [row?.reason, note].filter(Boolean).join("; ") })
+        .where(eq(tables.runs.id, currentRun))
+        .run();
+      if (ctx.hasUI) ctx.ui.notify(`mimi: ${note}`, "warning");
+    });
+  };
+  const extensions = [limits, ...middlewares, proposeSkillExtension(), createCodemodeExtension(), createToolSearchExtension(), mcpExtension(agent), redactLast];
 
   const agentDir = getAgentDir();
   const trusted = await resolveTrust(workspace.path, agentDir, opts.askTrust);
@@ -136,9 +183,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
     sandbox = await startSandbox(opts.sandbox);
   }
 
-  let currentRun = "";
   let stopRecording: (() => void) | null = null;
-  const piToAccount = new Map(Object.entries(accounts).map(([n, a]) => [a.baseUrl ? n : a.provider, n]));
 
   const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: trusted });
@@ -209,6 +254,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
       localOnly,
       sandbox,
       runId: () => currentRun,
+      limitStop: () => limitStop,
       async close(status = "done", error) {
         if (closed) return;
         closed = true;

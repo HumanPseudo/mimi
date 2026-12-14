@@ -89,3 +89,27 @@ export const secretAccessLog = sqliteTable("secret_access_log", {
   runId: text("run_id"),
   accessedAt: integer("accessed_at", { mode: "timestamp_ms" }).notNull(),
 });
+
+/** Monthly budget of a workspace. In SQLite, not in .mimi/: the agent can write the project folder. */
+export const budgets = sqliteTable("budgets", {
+  workspaceId: text("workspace_id").primaryKey().references(() => workspaces.id),
+  monthlyUsd: real("monthly_usd"),
+  monthlyTokens: integer("monthly_tokens"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+/** Tool calls that waited for a decision outside a terminal (dashboard, API). */
+export const approvalRequests = sqliteTable(
+  "approval_requests",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id").references(() => runs.id),
+    toolName: text("tool_name").notNull(),
+    argsJson: text("args_json"),
+    reason: text("reason"),
+    status: text("status").notNull(), // pending | approved | denied | expired
+    requestedAt: integer("requested_at", { mode: "timestamp_ms" }).notNull(),
+    decidedAt: integer("decided_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [index("approval_requests_status_idx").on(t.status)],
+);

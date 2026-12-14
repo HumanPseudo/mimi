@@ -18,7 +18,15 @@ import { redactDeep } from "./redact";
 export type Middleware<C extends z.ZodTypeAny = z.ZodTypeAny> = {
   name: string;
   config: C;
-  create(config: z.output<C>): ExtensionFactory;
+  create(config: z.output<C>, deps?: MiddlewareDeps): ExtensionFactory;
+};
+
+export type ApprovalRequest = { toolName: string; input: unknown; reason: string; timeoutMs: number; signal?: AbortSignal };
+
+/** What the client running the session offers its middlewares. */
+export type MiddlewareDeps = {
+  /** Asks someone outside a terminal (the dashboard). Resolves false on denial, timeout or abort. */
+  approve?: (request: ApprovalRequest) => Promise<boolean>;
 };
 
 export const defineMiddleware = <C extends z.ZodTypeAny>(m: Middleware<C>) => m;
@@ -30,13 +38,16 @@ const glob = (pattern: string) => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]
 
 /**
  * beforeTool: asks before tools that match `tools` (patterns) and before MCP
- * tools their server marks destructive. Without a UI (print mode, API) there
- * is nobody to ask, so the call is blocked.
+ * tools their server marks destructive. In the TUI it asks right there; from the
+ * API it waits for a decision in the dashboard (`timeoutSec`, then denied);
+ * in print mode there is nobody to ask, so the call is blocked.
  */
 export const approvals = defineMiddleware({
   name: "approvals",
-  config: zod.object({ tools: zod.array(zod.string()).default([]), mcpDestructive: zod.boolean().default(true) }).strict(),
-  create: (config) => (pi) => {
+  config: zod
+    .object({ tools: zod.array(zod.string()).default([]), mcpDestructive: zod.boolean().default(true), timeoutSec: zod.number().int().min(10).max(3600).default(300) })
+    .strict(),
+  create: (config, deps = {}) => (pi) => {
     const patterns = config.tools.map(glob);
     pi.on("tool_call", async (event, ctx) => {
       const listed = patterns.some((p) => p.test(event.toolName));
@@ -46,9 +57,10 @@ export const approvals = defineMiddleware({
         pi.getAllTools().find((t) => t.name === event.toolName)?.annotations?.destructiveHint === true;
       if (!listed && !destructive) return;
       const why = destructive ? "el servidor la marca como destructiva" : "está en la lista de aprobaciones";
-      if (!ctx.hasUI) return { block: true, reason: `${event.toolName} requiere aprobación (${why}) y no hay nadie para aprobarla.` };
-      const args = JSON.stringify(event.input ?? {}).slice(0, 400);
-      const ok = await ctx.ui.confirm(`¿Permitir ${event.toolName}?`, `${why}\n${args}`);
+      let ok: boolean;
+      if (ctx.hasUI) ok = await ctx.ui.confirm(`¿Permitir ${event.toolName}?`, `${why}\n${JSON.stringify(event.input ?? {}).slice(0, 400)}`);
+      else if (deps.approve) ok = await deps.approve({ toolName: event.toolName, input: event.input, reason: why, timeoutMs: config.timeoutSec * 1000, signal: ctx.signal });
+      else return { block: true, reason: `${event.toolName} requiere aprobación (${why}) y no hay nadie para aprobarla.` };
       return ok ? undefined : { block: true, reason: "El usuario no lo aprobó." };
     });
   },
@@ -98,7 +110,7 @@ export const redact = defineMiddleware({
 const BUILTIN: Record<string, Middleware> = { approvals, "trim-results": trimResults };
 
 /** The listed middlewares in order, then redact. Unknown names or invalid config fail the session. */
-export async function resolveMiddlewares(entries: MiddlewareEntry[]): Promise<ExtensionFactory[]> {
+export async function resolveMiddlewares(entries: MiddlewareEntry[], deps: MiddlewareDeps = {}): Promise<ExtensionFactory[]> {
   const factories: ExtensionFactory[] = [];
   for (const entry of entries) {
     const { name, ...raw } = typeof entry === "string" ? { name: entry } : entry;
@@ -106,7 +118,7 @@ export async function resolveMiddlewares(entries: MiddlewareEntry[]): Promise<Ex
     const m = BUILTIN[name] ?? (await loadUserMiddleware(name));
     const parsed = m.config.safeParse(raw);
     if (!parsed.success) throw new Error(`middleware_config_invalid:${name}: ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}`);
-    factories.push(m.create(parsed.data));
+    factories.push(m.create(parsed.data, deps));
   }
   factories.push(redact.create({}));
   return factories;

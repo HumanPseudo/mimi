@@ -38,7 +38,8 @@ export const AccountSchema = z
     provider: z.string().min(1),
     auth: AuthRefSchema,
     billing: z.enum(["free", "api", "subscription", "local"]).optional(),
-    limits: z.object({ monthlyUsd: z.number().nonnegative().optional() }).strict().optional(),
+    /** Per calendar month. Over a limit, routing skips the account (the next model of the chain answers). */
+    limits: z.object({ monthlyUsd: z.number().nonnegative().optional(), monthlyTokens: z.number().int().nonnegative().optional() }).strict().optional(),
     baseUrl: z.string().url().optional(),
     api: z.string().min(1).optional(),
     models: z.array(AccountModelSchema).optional(),
