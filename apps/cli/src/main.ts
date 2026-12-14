@@ -23,6 +23,12 @@ import {
   hasSecret,
   tables,
   findWorkspace,
+  listSkills,
+  listProposals,
+  approveProposal,
+  rejectProposal,
+  runSkill,
+  loadWorkspace,
 } from "@harness/core";
 import { AccountSchema, NameSchema, type Account } from "@harness/shared";
 import { desc, eq } from "drizzle-orm";
@@ -48,11 +54,19 @@ const HELP = `mimi: agentes por carpeta
   mimi account pause | resume | remove <n>
   mimi secret init | list | set <n> | rotate <n> | remove <n>
   mimi migrate <harness.db>                 pasa la configuración antigua a ~/.mimi (no sobrescribe)
+  mimi run <skill> [args…]                  ejecuta el script de una skill sin modelo (0 tokens)
+  mimi skill list | approve <n> | reject <n>  skills y propuestas del agente
 
   --confirm-local-only-off   acepta abrir sin localOnly tras un run localOnly
   MIMI_PASSPHRASE            frase de paso sin preguntar (se borra del entorno al leerla)`;
 
+// `mimi run <skill> …`: everything after the skill name belongs to its script.
+const argv = process.argv.slice(2);
+const cwdAt = argv[0] === "--cwd" ? 2 : 0;
+const runArgs = argv[cwdAt] === "run" ? argv.slice(cwdAt + 1) : null;
+
 const { values: flags, positionals } = parseArgs({
+  args: runArgs ? argv.slice(0, cwdAt) : argv,
   allowPositionals: true,
   options: {
     cwd: { type: "string" },
@@ -83,6 +97,7 @@ const fail = (msg: string): never => {
 };
 
 async function main() {
+  if (runArgs) return run(runArgs[0] ?? fail("uso: mimi run <skill> [args…]"), runArgs.slice(1));
   const [cmd, sub, name] = positionals;
   if (flags.help) return console.log(HELP);
   if (!cmd) return session();
@@ -90,6 +105,7 @@ async function main() {
   if (cmd === "runs") return runs();
   if (cmd === "account") return account(sub, name);
   if (cmd === "secret") return secret(sub, name);
+  if (cmd === "skill") return skill(sub, name);
   if (cmd === "migrate") return migrate(sub ?? fail("uso: mimi migrate <ruta a harness.db>"));
   fail(`orden desconocida: ${cmd}\n\n${HELP}`);
 }
@@ -121,7 +137,9 @@ async function session() {
   }
 
   // Pi's TUI ends the process itself (/quit, Ctrl+C): close the run synchronously.
-  process.once("exit", (code) => finishRun(getHistory(), s.runId(), { status: code === 0 ? "done" : "failed" }));
+  process.once("exit", (code) => finishRun(getHistory(), s.runId(), { status: code === 0 ? "done" : code === 143 ? "cancelled" : "failed" }));
+  // A kill (timeout, systemd, terminal closed) must also close the run: turn it into an exit.
+  process.once("SIGTERM", () => process.exit(143));
   console.error(`mimi · ${s.workspace.name} · agente ${s.agent.name} · ${s.routingReason}${s.localOnly ? " · localOnly" : ""}`);
 
   if (flags.print !== undefined) {
@@ -131,6 +149,29 @@ async function session() {
   }
   initTheme(s.runtime.services.settingsManager.getTheme(), true);
   await new InteractiveMode(s.runtime, { startupDiagnostics: s.runtime.takeUnreportedDiagnostics() }).run();
+}
+
+async function run(name: string, args: string[]) {
+  const { exitCode } = await runSkill({ db: getHistory(), workspace: loadWorkspace(cwd), name, args, onOutput: (t) => process.stdout.write(t) });
+  process.exit(exitCode);
+}
+
+function skill(sub?: string, name?: string) {
+  if (!sub || sub === "list") {
+    for (const s of listSkills(cwd)) console.log(`${s.name.padEnd(20)} ${s.scope.padEnd(9)} ${s.run ? `mimi run ${s.name}` : "(sin script)".padEnd(9)}  ${s.description.slice(0, 60)}`);
+    for (const s of listProposals(cwd)) console.log(`${s.name.padEnd(20)} propuesta mimi skill approve ${s.name}  ${s.description.slice(0, 50)}`);
+    return;
+  }
+  if (!name) fail(`uso: mimi skill ${sub} <nombre>`);
+  if (sub === "approve") {
+    approveProposal(cwd, name!);
+    return console.log(`Skill ${name} guardada en .pi/skills/${name}/.`);
+  }
+  if (sub === "reject") {
+    rejectProposal(cwd, name!);
+    return console.log(`Propuesta ${name} descartada.`);
+  }
+  fail(`skill ${sub}: orden desconocida`);
 }
 
 function agents() {
@@ -146,7 +187,7 @@ function runs() {
   const rows = db.select().from(tables.runs).where(eq(tables.runs.workspaceId, ws.id)).orderBy(desc(tables.runs.startedAt)).limit(20).all();
   for (const r of rows) {
     const input = (r.input ?? "").replace(/\s+/g, " ").slice(0, 50);
-    console.log(`${r.startedAt.toISOString().slice(0, 16)} ${r.status.padEnd(9)} ${(r.agent ?? "").padEnd(10)} ${r.account ?? "-"}/${r.model ?? "-"}  ${input}`);
+    console.log(`${r.startedAt.toISOString().slice(0, 16)} ${r.status.padEnd(9)} ${(r.agent ?? r.title ?? "").padEnd(10)} ${r.account ?? "-"}/${r.model ?? "-"}  ${input}`);
   }
 }
 
