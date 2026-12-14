@@ -1,1 +1,0 @@
-ALTER TABLE `roles` ADD `memory_scope` text;

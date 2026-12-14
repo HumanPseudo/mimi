@@ -4,20 +4,17 @@
   "type": "module",
   "scripts": {
     "dev": "bun run --hot src/index.ts",
-    "db:migrate": "bun run src/db/migrate.ts",
-    "db:seed": "bun run src/db/seed.ts",
-    "db:reset": "bun run src/db/reset.ts",
+    "start": "bun run src/index.ts",
     "sandbox:smoke": "bun run scripts/smoke-sandbox.ts"
   },
   "dependencies": {
-    "@harness/pi-adapter": "workspace:*",
+    "@harness/core": "workspace:*",
+    "@harness/sandbox": "workspace:*",
     "@harness/shared": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.6.0"
   },
   "devDependencies": {
-    "@libsql/client": "^0.18.0",
-    "bun-types": "^1.4.5",
-    "drizzle-kit": "^0.31.11"
+    "bun-types": "^1.4.5"
   }
 }

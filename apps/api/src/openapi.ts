@@ -19,9 +19,23 @@ const error = (description: string, codes: string[]) => ({
 
 const runId = { name: "id", in: "path", required: true, schema: { type: "string" }, example: "run_..." };
 
+const workspaceQuery = (required: boolean) => ({
+  name: "workspace",
+  in: "query",
+  required,
+  schema: { type: "string" },
+  description: "Workspace id or absolute path (registered the first time `mimi` opens there)",
+});
+
 export const openapi = {
   openapi: "3.1.0",
-  info: { title: "Mimi Harness API", version: "0.1.0", description: "Agents, model routing and auditable runs. See docs/api.md." },
+  info: {
+    title: "Mimi Harness API",
+    version: "0.2.0",
+    description: "Workspaces, file-based agents and auditable runs. Listens on 127.0.0.1; with MIMI_API_TOKEN set, send `Authorization: Bearer <token>`. See docs/api.md.",
+  },
+  components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } } },
+  security: [{ bearer: [] }, {}],
   paths: {
     "/": {
       get: {
@@ -29,134 +43,75 @@ export const openapi = {
         responses: { 200: { description: "Mimi Harness Running", content: { "text/plain": { schema: { type: "string" } } } } },
       },
     },
-    "/agents/tree": {
-      get: { summary: "Role → agents hierarchy with effective config, routing and tools", tags: ["agents"], responses: { 200: ok("Tree") } },
+    "/workspaces": {
+      get: { summary: "Registered workspaces, most recently opened first", tags: ["workspaces"], responses: { 200: ok("Workspaces") } },
     },
-    "/test-session": {
+    "/agents": {
+      get: {
+        summary: "Agents of a workspace (.mimi/agents) and global ones (~/.mimi/agents)",
+        tags: ["workspaces"],
+        parameters: [workspaceQuery(true)],
+        responses: { 200: ok("Agents"), 404: error("Unknown workspace", ["workspace_not_registered"]) },
+      },
+    },
+    "/runs": {
+      get: {
+        summary: "50 most recent runs, optionally of one workspace",
+        tags: ["runs"],
+        parameters: [workspaceQuery(false)],
+        responses: { 200: ok("Runs"), 404: error("Unknown workspace", ["workspace_not_registered"]) },
+      },
       post: {
-        summary: "One-off Pi session for a role (no run row)",
-        tags: ["agents"],
+        summary: "Run an agent once in a workspace (synchronous)",
+        tags: ["runs"],
         requestBody: {
+          required: true,
           content: {
             "application/json": {
               schema: {
                 type: "object",
+                required: ["input"],
                 properties: {
-                  roleId: { type: "string", example: "role_dev" },
-                  input: { type: "string", example: "List the files in the current directory." },
+                  workspace: { type: "string", description: "Id or path; optional when parentRunId is given" },
+                  agent: { type: "string", description: "Default: the workspace's `agent`, else `default`", example: "dev" },
+                  input: { type: "string", maxLength: 20000, example: "Resume el README." },
+                  title: { type: "string" },
+                  parentRunId: { type: "string", description: "Chains the run: same workspace; scope and allowHosts can only narrow" },
+                  targetScope: { oneOf: [{ type: "string" }, { type: "array", items: { type: "string" } }], description: "Inherited from the parent when omitted" },
+                  confirmLocalOnlyOff: { type: "boolean", description: "Needed after a localOnly run once localOnly is off" },
+                  sandbox: {
+                    type: "object",
+                    description: "Matchlock microVM (authorized lab only); requires targetScope",
+                    properties: {
+                      image: { type: "string", default: "mi-lab-tools:latest" },
+                      allowHosts: { type: "array", items: { type: "string" }, description: "Each within targetScope; no wildcards beyond a.b.c.*" },
+                      allowPrivateIps: { type: "boolean" },
+                      cpus: { type: "number", default: 2 },
+                      memoryMb: { type: "number", default: 1024 },
+                      workingDir: { type: "string", default: "/workspace" },
+                      timeoutSeconds: { type: "number", default: 900 },
+                      dnsServers: { type: "array", items: { type: "string" } },
+                    },
+                  },
                 },
               },
             },
           },
         },
-        responses: { 200: ok("Session result"), 404: error("Role not found", ["No role found"]) },
-      },
-    },
-    "/runs": {
-      get: {
-        summary: "50 most recent runs",
-        tags: ["runs"],
-        parameters: [{ name: "project", in: "query", required: false, schema: { type: "string" }, example: "tesis" }],
-        responses: { 200: ok("Runs") },
-      },
-      post: {
-        summary: "Create and execute a run (synchronous)",
-        tags: ["runs"],
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: { $ref: "#/components/schemas/RunRequest" } } },
-        },
         responses: {
-          201: ok("Run finished; includes run and selected policy"),
-          400: error("Invalid request", [
-            "agentId_required",
-            "project_invalid",
-            "project_config_invalid",
-            "projects_root_not_configured",
-            "sandbox_with_project_unsupported",
-            "parent_project_mismatch",
-            "input_required",
-            "sandbox_invalid",
-            "target_scope_required",
-            "sandbox_allow_hosts_required",
-            "sandbox_allow_host_forbidden",
-            "sandbox_allow_host_too_broad",
-            "sandbox_allow_host_invalid",
-            "sandbox_allow_host_out_of_scope:<host>",
-            "sandbox_private_targets_require_allow_private_ips",
-            "sandbox_requires_bash_tool",
-          ]),
-          404: error("Unknown agent, parent run or project", ["agent_not_found", "parent_run_not_found", "project_not_found"]),
-          409: error("Agent not active, or localOnly project without a local route", [
-            "agent_not_active",
-            "project_local_only_no_local_model",
-            "project_local_only_downgrade",
-          ]),
-          413: error("Input over 20,000 characters", ["input_too_large"]),
-          500: error("Model or sandbox failed (body includes runId and message), or the project folder is unreadable", [
-            "run_failed",
-            "project_unreadable",
-          ]),
+          201: ok("Run finished"),
+          400: error("Invalid request", ["input_required", "workspace_required", "parent_workspace_mismatch", "target_scope_required", "sandbox_invalid", "config_invalid"]),
+          404: error("Not found", ["workspace_not_registered", "parent_run_not_found", "agent_not_found"]),
+          409: error("Cannot route", ["no_model_available", "no_local_model_available", "agent_without_model", "local_only_downgrade", "vault_locked"]),
+          502: ok("The model returned an error; the run is stored as failed"),
         },
       },
     },
     "/runs/{id}": {
-      get: {
-        summary: "One run with messages, tool calls, usage and state",
-        tags: ["runs"],
-        parameters: [runId],
-        responses: { 200: ok("Run evidence"), 404: error("Not found", ["run_not_found"]) },
-      },
+      get: { summary: "Run with messages, tool calls and usage", tags: ["runs"], parameters: [runId], responses: { 200: ok("Run"), 404: error("Not found", ["run_not_found"]) } },
     },
     "/runs/{id}/chain": {
-      get: {
-        summary: "Planner → executor → reviewer chain from any member",
-        tags: ["runs"],
-        parameters: [runId],
-        responses: { 200: ok("Chain"), 404: error("Not found", ["run_not_found"]) },
-      },
-    },
-  },
-  components: {
-    schemas: {
-      RunRequest: {
-        type: "object",
-        required: ["input"],
-        properties: {
-          project: {
-            type: "string",
-            example: "tesis",
-            description: "Folder under MIMI_PROJECTS_ROOT. Its .mimi/config.json may supply agentId, defaultTaskScope and localOnly.",
-          },
-          agentId: { type: "string", example: "agent_dev", description: "Required unless the project config sets it" },
-          confirmLocalOnlyOff: {
-            type: "boolean",
-            description: "Needed when the project's last run was localOnly and its config no longer is",
-          },
-          input: { type: "string", maxLength: 20000, example: "Responde solo: ok" },
-          taskScope: { type: "string", default: "default", example: "claude" },
-          title: { type: "string" },
-          targetScope: {
-            oneOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
-            description: "Required when sandbox is present",
-          },
-          parentRunId: { type: "string" },
-          sandbox: {
-            type: ["object", "null"],
-            required: ["allowHosts"],
-            properties: {
-              image: { type: "string", example: "mi-lab-tools:latest" },
-              allowHosts: { type: "array", items: { type: "string" }, minItems: 1, example: ["192.168.56.10"] },
-              allowPrivateIps: { type: "boolean" },
-              cpus: { type: "number", default: 2 },
-              memoryMb: { type: "number", default: 1024 },
-              workingDir: { type: "string", default: "/workspace" },
-              timeoutSeconds: { type: "number", default: 900 },
-              dnsServers: { type: "array", items: { type: "string" } },
-            },
-          },
-        },
-      },
+      get: { summary: "Root and descendants of a run's chain, oldest first", tags: ["runs"], parameters: [runId], responses: { 200: ok("Chain"), 404: error("Not found", ["run_not_found"]) } },
     },
   },
 };

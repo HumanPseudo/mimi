@@ -12,7 +12,7 @@ import {
   assertAllowHostsWithinScope,
   normalizeAllowHosts,
   startSandbox,
-} from "@harness/pi-adapter";
+} from "@harness/sandbox";
 
 const image = process.env.MIMI_SANDBOX_IMAGE ?? "alpine:latest";
 const allowHosts = ["192.0.2.1"]; // TEST-NET-1: authorized but unreachable, never "*".
@@ -56,7 +56,7 @@ try {
   const run = async (command: string) => {
     const result = await bash.execute(`smoke_${Date.now()}`, { command }, undefined, undefined, {} as any);
     const text = result.content.map((part: any) => (typeof part?.text === "string" ? part.text : "")).join("\n");
-    return { text, isError: Boolean(result.isError), exitCode: result.structuredContent?.exit_code };
+    return { text, isError: Boolean(result.isError), exitCode: (result.structuredContent as { exit_code?: number } | undefined)?.exit_code };
   };
 
   const identity = await run("hostname; id -u; cat /etc/os-release | head -1");
