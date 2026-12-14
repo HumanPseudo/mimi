@@ -43,6 +43,8 @@ mimi account check --ping
 cd ~/tesis && mimi                     # Pi's TUI, agent `default`
 mimi --agent dev -p "Resume el README"  # one answer and exit
 mimi runs                              # this folder's history
+mimi run list-audio stems              # a skill's script, no model (0 tokens)
+mimi skill list                        # skills and the agent's pending proposals
 ```
 
 Coming from the old database: `mimi migrate apps/api/harness.db` writes
@@ -59,15 +61,19 @@ offers to encrypt the keys it finds in the environment or the `.env` beside it.
 ├── recipient.txt          # public key: encrypting needs no passphrase
 ├── secrets/<name>.age     # one secret per file
 ├── agents/<name>.md       # global agents
+├── middlewares/<name>.ts  # your own middlewares
+├── steps/<name>/SKILL.md  # global skills for `mimi run`
 ├── sessions/              # Pi session files of the CLI
 └── mimi.db                # history (runs, messages, tool calls, usage, secret access)
 
 <workspace>/
 ├── AGENTS.md              # your instructions; Pi loads them
 ├── .pi/mcp.json           # MCP servers (loaded only if you trust the folder)
+├── .pi/skills/<name>/     # SKILL.md (+ scripts): Pi loads them; `mimi run` runs them
 └── .mimi/
     ├── config.json        # { "agent": "dev", "localOnly": true, "accounts": { "nvidia": "nvidia-u" } }
     ├── agents/<name>.md   # replaces the global agent of the same name
+    ├── proposals/<name>/  # skills the agent proposed, waiting for `mimi skill approve`
     └── notes.md           # the agent's notes; promote what is useful to AGENTS.md
 ```
 
@@ -98,9 +104,51 @@ fallback: [ollama/llama3.1, claude/claude-sonnet-5-5]
 tools: [read, grep, bash]     # omitted: Pi's defaults
 mcp: [reaper]                 # omitted: every server of mcp.json
 localOnly: false
+middlewares: [approvals, trim-results]   # replaces the workspace's list
 ---
 Prompt, appended to Pi's system prompt.
 ```
+
+## Skills
+
+A skill is Pi's format: `.pi/skills/<name>/SKILL.md` plus files. Add
+`metadata.run` to make it runnable without a model:
+
+```markdown
+---
+name: list-audio
+description: Lists the audio files of the folder. Use it to inventory stems.
+metadata:
+  run: scripts/list.sh
+---
+```
+
+`mimi run list-audio stems` runs the script in the workspace folder
+(`MIMI_SKILL_DIR` points to the skill) and records a run. The agent has a
+`propose_skill` tool: in the TUI you approve on the spot; elsewhere the
+proposal waits in `.mimi/proposals/` for `mimi skill approve <name>`.
+
+## Middlewares
+
+Listed in `.mimi/config.json` or the agent (`"middlewares": [...]`, in order;
+default `["approvals", "trim-results"]`). Each one is a Pi extension on its hooks.
+
+| Name | Point | Config |
+|---|---|---|
+| `approvals` | `tool_call` | `tools`: name patterns (`mcp__reaper__cut_*`); `mcpDestructive` (default true): servers' `destructiveHint`. Asks in the TUI; blocks without one (`-p`, API). |
+| `trim-results` | `tool_result` | `maxChars` (default 12000): keeps head and tail of huge results |
+| `redact` | always, last | masks every key handed to Pi in tool results, messages, model context and history |
+
+Your own: `~/.mimi/middlewares/<name>.ts` with
+`export default ({ z }) => ({ name, config: z.object({...}), create: (config) => (pi) => { pi.on(...) } })`.
+
+## MCP
+
+Servers come from `~/.pi/agent/mcp.json` and the trusted folder's
+`.pi/mcp.json`. A server without `exposure` is `deferred`: its tools reach the
+model through `tool_search` only when needed, which keeps a DAW's dozens of
+schemas out of every request. Set `"exposure": "direct"` or `toolExposure` for
+the tools you use all the time.
 
 ## Routing
 

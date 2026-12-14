@@ -17,3 +17,6 @@ bun.lockb
 
 # Local planning notes
 docs/plan.md
+
+# Phase 1 proofs of concept (kept local)
+poc/
