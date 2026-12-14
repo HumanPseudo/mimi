@@ -175,7 +175,8 @@ async function session() {
       console.error(`mimi: ${stop}`);
       code = 1;
     }
-    await s.close(code === 0 ? "done" : "failed", stop ?? undefined);
+    const last = s.runtime.session.messages.at(-1) as { stopReason?: string; errorMessage?: string } | undefined;
+    await s.close(code === 0 ? "done" : "failed", stop ?? (last?.stopReason === "error" ? last.errorMessage : undefined));
     process.exit(code);
   }
   initTheme(s.runtime.services.settingsManager.getTheme(), true);
