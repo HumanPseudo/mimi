@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AccountsFile } from "@harness/shared";
 import { buildModelsJson, isLocalAccount, loadAccounts, takeEnvKeys } from "./accounts";
-import { listAgents, loadAgent } from "./agents";
+import { agentWithModel, listAgents, loadAgent } from "./agents";
 import { Cooldown, pickRoute } from "./routing";
 import { initIdentity, listSecrets, setSecret, Vault } from "./secrets";
 
@@ -121,4 +121,18 @@ describe("secrets", () => {
     await expect(Vault.unlock("otra frase")).rejects.toThrow("passphrase_invalid");
     expect(readFileSync(join(home, "recipient.txt"), "utf8")).toStartWith("age1pq1");
   }, 30000);
+});
+
+describe("agentWithModel", () => {
+  test("changes the chain and keeps the prompt and the other fields", () => {
+    const text = "---\ndescription: Revisa\nmodel: a/x\nfallback:\n  - b/y\ntools: [read]\n---\nEres un revisor.\n";
+    const out = agentWithModel(text, "nvidia/minimaxai/minimax-m3.1-flash", []);
+    expect(out).toBe('---\ndescription: "Revisa"\nmodel: "nvidia/minimaxai/minimax-m3.1-flash"\ntools: ["read"]\n---\nEres un revisor.\n');
+    expect(agentWithModel(out, "a/x", ["b/y"])).toContain('fallback: ["b/y"]');
+  });
+
+  test("creates an agent, and refuses an invalid model ref", () => {
+    expect(agentWithModel(null, "a/x", [])).toBe('---\nmodel: "a/x"\n---\n');
+    expect(() => agentWithModel(null, "sin-barra", [])).toThrow();
+  });
 });

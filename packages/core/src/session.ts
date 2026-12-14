@@ -39,7 +39,7 @@ import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { accountOverLimit, workspaceOverBudget } from "./usage";
 import { eq } from "drizzle-orm";
 import { tables } from "./history";
-import { hasSecret, Vault } from "./secrets";
+import { hasIdentity, hasSecret, Vault } from "./secrets";
 import { loadWorkspace, NOTES_INSTRUCTION, type Workspace } from "./workspace";
 
 // Per process: env keys leave the environment once; the vault is unlocked once.
@@ -48,6 +48,9 @@ let vault: Vault | null = null;
 let history: History | null = null;
 
 export const getHistory = () => (history ??= openHistory());
+
+/** Whether secrets can be used: an identity exists, and this process unlocked it. */
+export const vaultState = () => ({ initialized: hasIdentity(), unlocked: vault !== null });
 
 export async function unlockVault(passphrase: string) {
   vault ??= await Vault.unlock(passphrase, (name) => logSecretAccess(getHistory(), name));
@@ -133,6 +136,8 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
         (cool ? cooldown.why(name) : null) ??
         (down.has(name) ? "no responde" : null) ??
         credentialProblem(account, modelRuntime) ??
+        // Without a way to ask for the passphrase (API), a locked vault means no key.
+        (authParts(account).kind === "secret" && !vault && !opts.passphrase ? "almacén de secretos bloqueado" : null) ??
         (modelRuntime.getModel(account.baseUrl ? name : account.provider, modelId) ? null : "modelo desconocido") ??
         accountOverLimit(db, name, account),
     });
@@ -326,6 +331,28 @@ const authParts = (account: Account) => {
   const i = account.auth.indexOf(":");
   return i < 0 ? { kind: account.auth, ref: "" } : { kind: account.auth.slice(0, i), ref: account.auth.slice(i + 1) };
 };
+
+/**
+ * The models each account can use, as `account/model` refs: an account's own
+ * list when it has an endpoint, else Pi's catalog for its provider.
+ */
+export async function accountModels() {
+  const accounts = loadAccounts();
+  const runtime = await createModelRuntime(accounts);
+  return Object.entries(accounts).flatMap(([name, a]) =>
+    runtime.getAllModels(a.baseUrl ? name : a.provider).map((m) => ({ ref: `${name}/${m.id}`, account: name, id: m.id, name: m.name ?? m.id, paused: Boolean(a.paused) })),
+  );
+}
+
+/** Pi's built-in providers with how many models its catalog has for each. */
+export async function catalogProviders() {
+  const accounts = loadAccounts(); // not {}: that would rewrite models.json without the accounts
+  const own = new Set(Object.entries(accounts).filter(([, a]) => a.baseUrl).map(([n]) => n));
+  const runtime = await createModelRuntime(accounts);
+  const count = new Map<string, number>();
+  for (const m of runtime.getAllModels()) if (!own.has(m.provider)) count.set(m.provider, (count.get(m.provider) ?? 0) + 1);
+  return [...count].map(([id, models]) => ({ id, models })).sort((a, b) => a.id.localeCompare(b.id));
+}
 
 /** Why an account's credential is unavailable, or null. Never reads a secret. */
 export function credentialProblem(account: Account, modelRuntime: ModelRuntime): string | null {
