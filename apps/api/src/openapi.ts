@@ -167,8 +167,32 @@ export const openapi = {
     "/agents/{name}/preview": {
       get: { summary: "Model, fallback, localOnly and the text mimi appends to Pi's system prompt", tags: ["config"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }, workspaceQuery(true)], responses: { 200: ok("Preview") } },
     },
-    "/accounts": { get: { summary: "Accounts with their credential state (never a key)", tags: ["config"], responses: { 200: ok("Accounts") } } },
-    "/secrets": { get: { summary: "Secret names; values are never returned", tags: ["config"], responses: { 200: ok("{ initialized, names }") } } },
+    "/agents/{name}/model": {
+      put: {
+        summary: "Set an agent's model and fallback, keeping its prompt; creates it if missing",
+        tags: ["config"],
+        parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["model"], properties: { scope: { type: "string", enum: ["global", "workspace"] }, workspace: { type: "string" }, model: { type: "string" }, fallback: { type: "array", items: { type: "string" } } } } } } },
+        responses: { 200: ok("{ hash }"), 400: error("Invalid model ref", ["config_invalid", "model_required"]) },
+      },
+    },
+    "/models": { get: { summary: "account/model refs your accounts can use, and Pi's built-in providers", tags: ["config"], responses: { 200: ok("{ models, providers }") } } },
+    "/accounts": {
+      get: { summary: "Accounts with their credential state (never a key)", tags: ["config"], responses: { 200: ok("Accounts") } },
+      post: {
+        summary: "Add an account; a key becomes the secret of the same name",
+        tags: ["config"],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["name", "provider"], properties: { name: { type: "string" }, provider: { type: "string" }, baseUrl: { type: "string" }, models: { type: "array", items: { type: "string" } }, key: { type: "string" }, auth: { type: "string" } } } } } },
+        responses: { 200: ok("Added"), 409: error("Exists, or no identity for the key", ["account_exists", "identity_missing"]), 422: error("Schema error", ["invalid"]) },
+      },
+    },
+    "/vault/init": {
+      post: { summary: "Create the passphrase-protected identity and leave it unlocked", tags: ["config"], requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { passphrase: { type: "string" } } } } } }, responses: { 200: ok("{ initialized, unlocked }"), 409: error("Already exists", ["identity_exists"]), 422: error("Too short", ["passphrase_too_short"]) } },
+    },
+    "/vault/unlock": {
+      post: { summary: "Unlock the vault for this API process", tags: ["config"], requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { passphrase: { type: "string" } } } } } }, responses: { 200: ok("{ initialized, unlocked }"), 422: error("Wrong passphrase", ["passphrase_invalid"]) } },
+    },
+    "/secrets": { get: { summary: "Secret names and vault state; values are never returned", tags: ["config"], responses: { 200: ok("{ initialized, unlocked, names }") } } },
     "/secrets/{name}": {
       put: { summary: "Write or rotate a secret", tags: ["config"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { value: { type: "string" } } } } } }, responses: { 200: ok("Saved"), 409: error("Run `mimi secret init` first", ["identity_missing"]) } },
       delete: { summary: "Remove a secret", tags: ["config"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }], responses: { 200: ok("Removed") } },

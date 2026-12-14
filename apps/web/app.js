@@ -3,10 +3,11 @@
 
 // --- Token: from #token=… once, then kept in this browser ---
 {
-  const m = location.hash.match(/^#token=(.+)$/);
+  const m = location.hash.match(/^#token=([^&]+)(?:&ws=(.+))?$/);
   if (m) {
     localStorage.setItem("mimi.token", decodeURIComponent(m[1]));
-    history.replaceState(null, "", "#/chat");
+    if (m[2]) localStorage.setItem("mimi.workspace", decodeURIComponent(m[2]));
+    history.replaceState(null, "", "#/");
   }
 }
 
@@ -34,7 +35,9 @@ function h(tag, props, ...kids) {
 
 class ApiError extends Error {
   constructor(status, data) {
-    super(data?.detail ? `${data.error}: ${data.detail}` : data?.error ?? `HTTP ${status}`);
+    // Routing errors carry the skipped models: "ref: why" per line.
+    const detail = Array.isArray(data?.detail) ? data.detail.map((d) => (d.ref ? `${d.ref}: ${d.why}` : JSON.stringify(d))).join("\n") : data?.detail;
+    super(detail ? `${data.error}: ${detail}` : data?.error ?? `HTTP ${status}`);
     this.status = status;
     this.data = data ?? {};
   }
@@ -217,7 +220,154 @@ function fileEditor(ref, { template = "", onSaved, rows } = {}) {
   return { el, area, save, load, get hash() { return hash; } };
 }
 
+// --- Vault and model chain: used by Empezar, Secretos and Agentes ---
+
+/** Create or unlock the passphrase-protected identity, or say it is ready. */
+function vaultBox(state, onDone) {
+  const msg = h("span");
+  const fail = (e) => ((msg.className = "error"), (msg.textContent = e.message));
+  if (state.unlocked) return h("p", { class: "ok" }, "Frase de paso lista: los secretos se pueden usar.");
+  const p1 = h("input", { type: "password", placeholder: "frase de paso", autocomplete: "new-password", size: 28 });
+  if (!state.initialized) {
+    const p2 = h("input", { type: "password", placeholder: "repítela", autocomplete: "new-password", size: 28 });
+    const create = async () => {
+      if (p1.value !== p2.value) return fail(new Error("no coinciden"));
+      if (p1.value.length < 8) return fail(new Error("mínimo 8 caracteres"));
+      await api("POST", "/vault/init", { passphrase: p1.value }).then(onDone, fail);
+    };
+    return h(
+      "div",
+      {},
+      h("p", { class: "muted" }, "Protege las keys de tus cuentas (cifradas con age post-cuántico en ~/.mimi). Guárdala bien: sin ella se pierden los secretos."),
+      h("div", { class: "row" }, p1, p2, h("button", { class: "primary", onclick: create }, "Crear"), msg),
+    );
+  }
+  const unlock = () => api("POST", "/vault/unlock", { passphrase: p1.value }).then(onDone, (e) => fail(e.status === 422 ? new Error("frase de paso incorrecta") : e));
+  p1.addEventListener("keydown", (e) => e.key === "Enter" && unlock());
+  return h(
+    "div",
+    {},
+    h("p", { class: "muted" }, "Desbloquea los secretos para este dashboard (se queda abierto hasta cerrarlo)."),
+    h("div", { class: "row" }, p1, h("button", { class: "primary", onclick: unlock }, "Desbloquear"), msg),
+  );
+}
+
+/** Model and fallback of an agent, from the models of your accounts. */
+async function modelPicker({ name, scope, current, onSaved }) {
+  const r = await api("GET", "/models");
+  if (!r.models.length) return h("p", { class: "muted" }, "Aún no hay modelos: añade una cuenta en ", h("a", { href: "#/start" }, "Empezar"), " o en Cuentas.");
+  const byAccount = Object.groupBy(r.models, (m) => m.account);
+  const options = (selected) =>
+    Object.entries(byAccount).map(([account, models]) =>
+      h("optgroup", { label: account + (models[0].paused ? " (en pausa)" : "") }, models.map((m) => h("option", { value: m.ref, selected: selected(m.ref) }, m.name === m.id ? m.id : `${m.name} · ${m.id}`))),
+    );
+  const model = h("select", {}, h("option", { value: "" }, "elige un modelo…"), options((ref) => ref === current?.model));
+  const fallback = h("select", { multiple: true, size: 4, title: "Ctrl+clic para elegir varios, en orden de preferencia" }, options((ref) => (current?.fallback ?? []).includes(ref)));
+  const msg = h("span");
+  const save = async () => {
+    if (!model.value) return ((msg.className = "error"), (msg.textContent = "elige un modelo"));
+    try {
+      const fb = [...fallback.selectedOptions].map((o) => o.value).filter((v) => v !== model.value);
+      await api("PUT", `/agents/${name}/model`, { scope, workspace: workspace(), model: model.value, fallback: fb });
+      msg.className = "ok";
+      msg.textContent = "Guardado. Vale desde la siguiente sesión.";
+      onSaved?.();
+    } catch (e) {
+      msg.className = "error";
+      msg.textContent = e.message;
+    }
+  };
+  return h(
+    "div",
+    { class: "panel" },
+    h("div", { class: "row" }, h("strong", {}, "Modelo"), model),
+    h("div", { class: "row" }, h("strong", {}, "Si falla"), fallback, h("span", { class: "muted" }, "opcional: los siguientes de la cadena (429, caída, límite)")),
+    h("div", { class: "row" }, h("button", { class: "primary", onclick: save }, "Guardar"), msg),
+  );
+}
+
+/** Add an account: a provider of Pi's catalog, or any OpenAI-compatible endpoint. */
+async function accountForm(onDone) {
+  const r = await api("GET", "/models");
+  const vault = await api("GET", "/secrets");
+  const name = h("input", { placeholder: "nombre (p. ej. nvidia)", size: 18 });
+  const provider = h(
+    "select",
+    { onchange: () => sync() },
+    h("option", { value: "" }, "proveedor…"),
+    r.providers.map((p) => h("option", { value: p.id }, `${p.id} (${p.models} modelos)`)),
+    h("option", { value: "custom" }, "otro endpoint compatible con OpenAI (Ollama, llama.cpp…)"),
+  );
+  const custom = h("input", { placeholder: "nombre del proveedor (p. ej. ollama)", size: 22 });
+  const baseUrl = h("input", { placeholder: "http://127.0.0.1:11434/v1", size: 30 });
+  const models = h("input", { placeholder: "modelos, separados por comas", size: 30 });
+  const key = h("input", { type: "password", placeholder: "API key (vacía si no hace falta)", autocomplete: "off", size: 34 });
+  const customRow = h("div", { class: "row" }, custom, baseUrl, models);
+  const msg = h("span");
+  const sync = () => {
+    customRow.hidden = provider.value !== "custom";
+    if (provider.value && provider.value !== "custom" && !name.value) name.value = provider.value;
+  };
+  sync();
+  const add = async () => {
+    const isCustom = provider.value === "custom";
+    try {
+      if (key.value && !vault.initialized) throw new Error("primero crea la frase de paso (paso 1)");
+      await api("POST", "/accounts", {
+        name: name.value.trim(),
+        provider: isCustom ? custom.value.trim() : provider.value,
+        baseUrl: isCustom ? baseUrl.value.trim() : undefined,
+        models: isCustom ? models.value.split(",").map((m) => m.trim()).filter(Boolean) : undefined,
+        key: key.value,
+      });
+      key.value = "";
+      onDone?.();
+    } catch (e) {
+      msg.className = "error";
+      msg.textContent = e.message;
+    }
+  };
+  return h(
+    "div",
+    {},
+    h("div", { class: "row" }, name, provider, key, h("button", { class: "primary", onclick: add }, "Añadir"), msg),
+    customRow,
+    h("p", { class: "muted" }, "La key se guarda cifrada como secreto con el nombre de la cuenta; nunca se vuelve a mostrar."),
+  );
+}
+
 // --- Screens ---
+
+/** First run, and the shortest way back to choosing models: passphrase → account → model. */
+async function startScreen() {
+  const [vault, accounts, agents] = await Promise.all([
+    api("GET", "/secrets"),
+    api("GET", "/accounts"),
+    workspace() ? api("GET", `/agents?${qs({ workspace: workspace() })}`) : { agents: [] },
+  ]);
+  const def = agents.agents.find((a) => a.name === "default");
+  const step = (n, title, done, body) => h("div", { class: "panel step" }, h("h3", {}, `${n}. ${title} `, done ? h("span", { class: "ok" }, "✓") : ""), body);
+  render(
+    h("h2", {}, "Empezar"),
+    h("p", { class: "muted" }, "Se configura una vez y vale para todas las carpetas: luego abre ", h("code", {}, "mimi"), " en cualquiera."),
+    step(1, "Frase de paso", vault.unlocked, vaultBox(vault, route)),
+    step(
+      2,
+      "Cuentas",
+      accounts.accounts.length > 0,
+      h(
+        "div",
+        {},
+        accounts.accounts.length
+          ? h("ul", {}, accounts.accounts.map((a) => h("li", {}, h("strong", {}, a.name), ` · ${a.provider} · `, a.paused ? h("span", { class: "warn" }, "en pausa") : a.problem ? h("span", { class: "error" }, a.problem) : h("span", { class: "ok" }, "lista"))))
+          : "",
+        await accountForm(route),
+      ),
+    ),
+    step(3, "Modelo del agente por defecto", Boolean(def?.model), await modelPicker({ name: "default", scope: def?.scope ?? "global", current: def, onSaved: () => setTimeout(route, 600) })),
+    def?.model ? h("p", {}, "Listo. Escribe en el ", h("a", { href: "#/chat" }, "chat"), " o abre ", h("code", {}, "mimi"), " en una carpeta.") : "",
+  );
+}
 
 const AGENT_TEMPLATE = `---
 description: Qué hace este agente
@@ -301,7 +451,11 @@ async function chatScreen(runId) {
           h("span", { class: "warn" }, "El último run de este workspace era localOnly y este agente no lo es. "),
           h("button", { onclick: () => start(true) }, "Enviar igualmente a un modelo no local"),
         );
-      } else info.replaceChildren(h("span", { class: "error" }, e.message, e.data.detail ? ` ${JSON.stringify(e.data.detail)}` : ""));
+      } else if (Array.isArray(e.data.detail) && e.data.detail.some((d) => d.why === "almacén de secretos bloqueado")) {
+        info.replaceChildren(vaultBox({ initialized: true, unlocked: false }, () => start()));
+      } else if (["no_model_available", "agent_not_found", "agent_without_model"].includes(e.data.error)) {
+        info.replaceChildren(h("span", { class: "error" }, e.message, " "), h("a", { href: "#/start" }, "Elegir modelo o cuenta"));
+      } else info.replaceChildren(h("span", { class: "error" }, e.message));
     }
   }
   send.onclick = () => start();
@@ -435,13 +589,15 @@ async function agentsScreen(scope, name) {
     }
   };
   const editor = fileEditor(ref, { template: AGENT_TEMPLATE, onSaved: showPreview });
+  const current = r.agents.find((a) => a.name === name && a.scope === scope);
+  const picker = await modelPicker({ name, scope, current, onSaved: () => (editor.load(), showPreview()) });
   const del = confirmButton("Borrar", async () => {
     await api("DELETE", "/files", { ...ref, hash: editor.hash });
     location.hash = "#/agents";
   });
   render(
     h("h2", {}, `Agente ${name} `, h("span", { class: "badge" }, scope === "global" ? "~/.mimi/agents" : ".mimi/agents")),
-    h("div", { class: "cols" }, side, h("div", {}, editor.el, h("div", { class: "row" }, del), h("h3", {}, "Vista previa"), preview)),
+    h("div", { class: "cols" }, side, h("div", {}, picker, h("h3", {}, "Archivo"), editor.el, h("div", { class: "row" }, del), h("h3", {}, "Vista previa"), preview)),
   );
   showPreview();
 }
@@ -577,6 +733,8 @@ async function accountsScreen() {
   render(
     h("h2", {}, "Cuentas"),
     table,
+    h("h3", {}, "Añadir"),
+    await accountForm(() => (editor.load(), loadTable())),
     h("h3", {}, "~/.mimi/accounts.json"),
     h("p", { class: "muted" }, 'Sin secretos: "auth" es secret:<nombre>, env:<VARIABLE>, pi-login o none. Los modelos de un agente se escriben cuenta/modelo.'),
     editor.el,
@@ -587,7 +745,7 @@ async function accountsScreen() {
 async function secretsScreen() {
   const r = await api("GET", "/secrets");
   if (!r.initialized) {
-    render(h("h2", {}, "Secretos"), h("p", {}, "Todavía no hay identidad. Créala en una terminal con ", h("code", {}, "mimi secret init"), " (pide una frase de paso)."));
+    render(h("h2", {}, "Secretos"), vaultBox(r, route));
     return;
   }
   const name = h("input", { placeholder: "nombre" });
@@ -608,6 +766,7 @@ async function secretsScreen() {
   render(
     h("h2", {}, "Secretos"),
     h("p", { class: "muted" }, "Cifrados con age post-cuántico en ~/.mimi/secrets/. Se pueden escribir, rotar y quitar; nunca leer."),
+    vaultBox(r, route),
     h(
       "table",
       {},
@@ -772,8 +931,18 @@ wsSelect.addEventListener("change", () => {
 
 const NEEDS_WORKSPACE = new Set(["chat", "runs", "agents", "workspace", "skills", "rag"]);
 
+/** Nothing to chat with yet (no account, or no model for the default agent): the first screen is Empezar. */
+async function needsSetup() {
+  const [accounts, agents] = await Promise.all([api("GET", "/accounts"), workspace() ? api("GET", `/agents?${qs({ workspace: workspace() })}`) : { agents: [] }]);
+  return !accounts.accounts.length || !agents.agents.some((a) => a.name === "default" && a.model);
+}
+
 async function route() {
   for (const fn of cleanups.splice(0)) fn();
+  if (!location.hash.replace(/^#\/?/, "")) {
+    location.replace((await needsSetup().catch(() => false)) ? "#/start" : "#/chat");
+    return;
+  }
   const [screen = "chat", a, b] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   for (const link of document.querySelectorAll("nav a")) link.classList.toggle("active", link.getAttribute("href").split("/")[1] === screen);
   if (NEEDS_WORKSPACE.has(screen) && !workspace()) {
@@ -781,7 +950,8 @@ async function route() {
     return;
   }
   try {
-    if (screen === "chat") await chatScreen(a);
+    if (screen === "start") await startScreen();
+    else if (screen === "chat") await chatScreen(a);
     else if (screen === "runs") await (a ? runScreen(a) : runsScreen());
     else if (screen === "agents") await agentsScreen(a, b);
     else if (screen === "workspace") await workspaceScreen(a);

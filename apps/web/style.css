@@ -83,3 +83,7 @@ details > summary { cursor: pointer; color: var(--muted); }
 .meter > span { position: relative; padding: 0 6px; font-size: 12px; line-height: 20px; white-space: nowrap; }
 input.num { width: 8em; }
 .msg.approval { align-self: stretch; border-color: var(--warn); border-width: 2px; }
+.panel.step { margin-bottom: 12px; }
+.panel.step h3 { margin-top: 0; }
+select[multiple] { min-width: 320px; }
+[hidden] { display: none !important; }
