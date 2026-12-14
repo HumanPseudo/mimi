@@ -47,6 +47,10 @@ function resolveApiKey(authRef?: string | null): { apiKey?: string; envName?: st
   return { apiKey: apiKey || undefined, envName };
 }
 
+function providerIdFor(cfg: HarnessModelConfig): string {
+  return cfg.providerName.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+}
+
 function toModel(cfg: HarnessModelConfig): {
   model?: Model<any>;
   apiKey?: string;
@@ -59,7 +63,7 @@ function toModel(cfg: HarnessModelConfig): {
     return { local: false, missingEnv: envName };
   }
 
-  const providerId = cfg.providerName.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+  const providerId = providerIdFor(cfg);
   const local = cfg.providerKind === "local";
   const model: Model<any> = {
     id: cfg.modelKey,
@@ -89,17 +93,25 @@ export async function createHarnessSession(roleConfig: {
   model?: HarnessModelConfig | null;
   sandbox?: SandboxConfig | null;
 }): Promise<HarnessSession> {
-  const built = roleConfig.model ? toModel(roleConfig.model) : null;
+  // ponytail: Anthropic is used exactly as Pi has it configured (catalog model +
+  // Pi's own credentials). The harness passes no key for it.
+  const anthropic = roleConfig.model ? providerIdFor(roleConfig.model) === "anthropic" : false;
+  const built = roleConfig.model && !anthropic ? toModel(roleConfig.model) : null;
   if (built?.missingEnv) {
     throw new Error(`missing_api_key_env:${built.missingEnv}`);
   }
 
-  const modelRuntime =
-    built?.model && built.providerId
-      ? await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false })
-      : undefined;
+  const modelRuntime = roleConfig.model
+    ? await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false })
+    : undefined;
 
-  if (modelRuntime && built?.providerId && (built.apiKey || built.local)) {
+  let model = built?.model;
+
+  if (modelRuntime && anthropic) {
+    const key = roleConfig.model!.modelKey;
+    model = modelRuntime.getModel("anthropic", key);
+    if (!model) throw new Error(`unknown_pi_model:anthropic/${key}`);
+  } else if (modelRuntime && built?.providerId && (built.apiKey || built.local)) {
     // Pi requires a configured credential even when the provider needs none.
     // Local OpenAI-compatible runtimes accept any bearer token; cloud providers
     // use the key resolved from the account's env reference.
@@ -149,7 +161,7 @@ export async function createHarnessSession(roleConfig: {
       resourceLoader: loader,
       customTools,
       ...(modelRuntime ? { modelRuntime } : {}),
-      ...(built?.model ? { model: built.model } : {}),
+      ...(model ? { model } : {}),
     });
 
     let closed = false;

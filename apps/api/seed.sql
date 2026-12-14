@@ -148,3 +148,26 @@ INSERT OR IGNORE INTO agent_model_policies (id, agent_id, provider_account_id, m
   ('amp_video_default_nv_legacy','agent_video', 'acct_nvidia_free', 'model_nv_llama32_3b',        3, 'default', 'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)'),
   ('amp_video_cheap_nv',          'agent_video', 'acct_nvidia_free', 'model_nv_minimax_m31_flash', 1, 'cheap',   'primary',  1, 'Free/cheap NVIDIA first (verified)'),
   ('amp_video_cheap_nv_legacy',  'agent_video', 'acct_nvidia_free', 'model_nv_llama32_1b',        3, 'cheap',   'fallback', 0, 'Legacy/EOL NVIDIA model (disabled)');
+
+-- Anthropic (Claude). Runs through Pi's catalog and Pi's own credentials (no key in the harness).
+INSERT OR IGNORE INTO providers (id, name, kind, base_url, created_at) VALUES
+  ('prov_anthropic', 'Anthropic', 'cloud', 'https://api.anthropic.com', strftime('%s','now')*1000);
+
+INSERT OR IGNORE INTO provider_accounts (id, provider_id, name, billing_type, auth_ref, status, monthly_cost_micro, reset_day, meta_json, created_at) VALUES
+  ('acct_anthropic_api', 'prov_anthropic', 'Anthropic API', 'api_tokens', NULL, 'active', NULL, 1, '{"plan":"payg"}', strftime('%s','now')*1000);
+
+INSERT OR IGNORE INTO ai_models (
+  id, provider_id, model_key, display_name, is_uncensored, tags_json,
+  input_cost_per_1m_micro, output_cost_per_1m_micro, context_window, supports_tools, is_active
+) VALUES
+  ('model_claude_opus_55',   'prov_anthropic', 'claude-opus-5-5',   'Claude Opus 5.5',   0, '["quality","review","coding","planning"]', 4000000, 20000000, 1000000, 1, 1),
+  ('model_claude_sonnet_55', 'prov_anthropic', 'claude-sonnet-5-5', 'Claude Sonnet 5.5', 0, '["general","coding"]',                      2000000, 10000000, 1000000, 1, 1),
+  ('model_claude_haiku_55',  'prov_anthropic', 'claude-haiku-5-5',  'Claude Haiku 5.5',  0, '["small","cheap","fast"]',                  100000,  500000,   1000000, 1, 1);
+
+-- Claude as an opt-in route (task_scope 'claude'); existing routes are unchanged.
+INSERT OR IGNORE INTO agent_model_policies (id, agent_id, provider_account_id, model_id, priority, task_scope, mode, enabled, notes) VALUES
+  ('amp_dev_claude',    'agent_dev',    'acct_anthropic_api', 'model_claude_opus_55', 1, 'claude', 'primary', 1, 'Claude Opus 5.5 on request'),
+  ('amp_sec_claude',    'agent_sec',    'acct_anthropic_api', 'model_claude_opus_55', 1, 'claude', 'primary', 1, 'Claude Opus 5.5 on request'),
+  ('amp_devops_claude', 'agent_devops', 'acct_anthropic_api', 'model_claude_opus_55', 1, 'claude', 'primary', 1, 'Claude Opus 5.5 on request'),
+  ('amp_audio_claude',  'agent_audio',  'acct_anthropic_api', 'model_claude_opus_55', 1, 'claude', 'primary', 1, 'Claude Opus 5.5 on request'),
+  ('amp_video_claude',  'agent_video',  'acct_anthropic_api', 'model_claude_opus_55', 1, 'claude', 'primary', 1, 'Claude Opus 5.5 on request');

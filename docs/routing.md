@@ -66,3 +66,14 @@ Rules of thumb:
   A lower-priority policy is not retried automatically after a runtime error.
 - Keep one scope per intent. Do not overload `default` with security execution.
 - Verify the model reports `supports_tools = 1` before expecting tool calls.
+
+## Claude (Anthropic)
+
+`prov_anthropic` / `acct_anthropic_api` seed Claude Opus 5.5, Sonnet 5.5 and
+Haiku 5.5. The harness passes no key for Anthropic: it uses Pi's catalog entry
+for the model and whatever credentials Pi has configured (`pi auth login
+anthropic`). A model key missing from Pi's catalog fails with
+`unknown_pi_model:anthropic/<key>`. Every seeded agent gets an opt-in route:
+request `taskScope: "claude"` to use Claude Opus 5.5. Existing scopes are
+unchanged; point any of them at `model_claude_*` with an `INSERT` like the one
+in *Adding a route*.
