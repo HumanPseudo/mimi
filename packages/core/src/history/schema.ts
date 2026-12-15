@@ -53,7 +53,7 @@ export const messages = sqliteTable(
 export const toolCalls = sqliteTable(
   "tool_calls",
   {
-    id: text("id").primaryKey(), // Pi's toolCallId
+    id: text("id").primaryKey(), // ours: the provider's call id repeats across runs
     runId: text("run_id").notNull().references(() => runs.id),
     toolName: text("tool_name").notNull(),
     argsJson: text("args_json"),

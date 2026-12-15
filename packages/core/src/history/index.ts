@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 import { mkdirSync } from "node:fs";
@@ -55,21 +55,46 @@ export function finishRun(db: History, runId: string, end: { status: "done" | "f
   db.update(schema.runs).set({ ...end, endedAt: new Date() }).where(eq(schema.runs.id, runId)).run();
 }
 
+/** Merges fields into the run's metaJson (output checks, delegation). */
+export function mergeRunMeta(db: History, runId: string, fields: Record<string, unknown>) {
+  const row = db.select({ meta: schema.runs.metaJson }).from(schema.runs).where(eq(schema.runs.id, runId)).get();
+  if (!row) return;
+  let meta: Record<string, unknown> = {};
+  try {
+    meta = JSON.parse(row.meta ?? "{}") ?? {};
+  } catch {}
+  db.update(schema.runs).set({ metaJson: JSON.stringify({ ...meta, ...fields }) }).where(eq(schema.runs.id, runId)).run();
+}
+
 /** A chat run that gets another message is running again. */
 export function reopenRun(db: History, runId: string) {
   db.update(schema.runs).set({ status: "running", endedAt: null, error: null }).where(eq(schema.runs.id, runId)).run();
 }
 
-/** Whether the workspace's last run was localOnly: turning it off then needs a confirmation. */
-export function lastRunWasLocalOnly(db: History, workspaceId: string): boolean {
-  const last = db
-    .select({ localOnly: schema.runs.localOnly })
-    .from(schema.runs)
-    .where(eq(schema.runs.workspaceId, workspaceId))
-    .orderBy(desc(schema.runs.startedAt))
-    .limit(1)
-    .get();
-  return last?.localOnly === true;
+/**
+ * Whether opening without localOnly is a downgrade the user must confirm (.mimi/
+ * is writable by the agent): the workspace's last run was local-only because of
+ * the workspace config, or this agent's last run was because of its own file.
+ * Local-only that came from a chain step or a parent run is not a setting that
+ * can disappear. Runs from before `localOnlyFrom` count as the workspace's.
+ */
+export function lastRunWasLocalOnly(db: History, workspaceId: string, agent?: string): boolean {
+  const from = (r: { localOnly: boolean; metaJson: string | null } | undefined): string[] => {
+    if (!r?.localOnly) return [];
+    try {
+      const meta = JSON.parse(r.metaJson ?? "{}");
+      return Array.isArray(meta?.localOnlyFrom) ? meta.localOnlyFrom : ["workspace"];
+    } catch {
+      return ["workspace"];
+    }
+  };
+  const cols = { localOnly: schema.runs.localOnly, metaJson: schema.runs.metaJson };
+  const roots = and(eq(schema.runs.workspaceId, workspaceId), isNull(schema.runs.parentRunId));
+  const last = db.select(cols).from(schema.runs).where(roots).orderBy(desc(schema.runs.startedAt)).limit(1).get();
+  if (from(last).includes("workspace")) return true;
+  if (!agent) return false;
+  const mine = db.select(cols).from(schema.runs).where(and(eq(schema.runs.workspaceId, workspaceId), eq(schema.runs.agent, agent))).orderBy(desc(schema.runs.startedAt)).limit(1).get();
+  return from(mine).includes("agent");
 }
 
 export function logSecretAccess(db: History, secret: string, runId: string | null = null) {
@@ -104,6 +129,9 @@ type Subscribable = { subscribe(listener: (event: any) => void): () => void };
 export function recordSession(db: History, runId: string, session: Subscribable, accountOf: (piProvider: string) => string = (p) => p): () => void {
   let inputSet = Boolean(db.select({ input: schema.runs.input }).from(schema.runs).where(eq(schema.runs.id, runId)).get()?.input);
   let seq = db.select({ seq: schema.messages.seq }).from(schema.messages).where(eq(schema.messages.runId, runId)).orderBy(desc(schema.messages.seq)).limit(1).get()?.seq ?? 0;
+  // The provider's call id is not unique: some servers repeat "call_0" or "c1" in every
+  // run (or turn), and as the row's key it hid every call after the first one.
+  const open = new Map<string, string>();
 
   return session.subscribe((event) => {
     if (event.type === "message_end") {
@@ -138,15 +166,18 @@ export function recordSession(db: History, runId: string, session: Subscribable,
         }
       }
     } else if (event.type === "tool_execution_start") {
+      const rowId = id("tc");
+      open.set(event.toolCallId, rowId);
       db.insert(schema.toolCalls)
-        .values({ id: event.toolCallId, runId, toolName: event.toolName, argsJson: json(event.args), status: "running", startedAt: new Date() })
+        .values({ id: rowId, runId, toolName: event.toolName, argsJson: json(event.args), status: "running", startedAt: new Date() })
         .onConflictDoNothing()
         .run();
     } else if (event.type === "tool_execution_end") {
       db.update(schema.toolCalls)
         .set({ status: event.isError ? "error" : "ok", resultJson: json(event.result), durationMs: event.durationMs ?? null })
-        .where(eq(schema.toolCalls.id, event.toolCallId))
+        .where(eq(schema.toolCalls.id, open.get(event.toolCallId) ?? ""))
         .run();
+      open.delete(event.toolCallId);
     }
   });
 }
