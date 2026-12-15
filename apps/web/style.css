@@ -1411,3 +1411,7 @@ button.small-btn {
 .pipeline-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .pipeline-agent { font-weight: 600; }
 .pipeline-flags { display: flex; gap: 6px; align-items: flex-start; flex-wrap: wrap; }
+
+/* Laboratorio */
+.lab-checks { list-style: none; margin: 0; padding: 0; }
+.lab-num { width: 8em; }

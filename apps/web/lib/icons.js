@@ -3,6 +3,7 @@ const PATHS = {
   start: "M4 10h12M11 5l5 5-5 5",
   chat: "M4 5h12v8H9l-4 3v-3H4z",
   chains: "M8 7H6a3 3 0 0 0 0 6h2M12 7h2a3 3 0 0 1 0 6h-2M7 10h6",
+  lab: "M8 3h4M9 3v5l-5 8h12l-5-8V3M6.5 12h7",
   runs: "M10 5v5l3 2M3.5 10a6.5 6.5 0 1 0 2-4.7M3 4v3h3",
   agents: "M10 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM4 17c.8-3 3.2-5 6-5s5.2 2 6 5",
   context: "M5 3h7l3 3v11H5zM12 3v3h3M8 10h4M8 13h4",

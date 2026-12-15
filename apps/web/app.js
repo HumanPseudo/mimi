@@ -6,6 +6,7 @@ import { chatScreen } from "./views/chat.js";
 import { runsScreen, runScreen } from "./views/runs.js";
 import { agentsScreen } from "./views/agents.js";
 import { chainsScreen } from "./views/chains.js";
+import { labScreen } from "./views/lab.js";
 import { workspaceScreen } from "./views/workspace.js";
 import { skillsScreen } from "./views/skills.js";
 import { ragScreen } from "./views/rag.js";
@@ -125,7 +126,7 @@ async function refreshAttention() {
   menuToggle.textContent = items.length ? `Menú (${items.length})` : "Menú";
 }
 
-const NEEDS_WORKSPACE = new Set(["chat", "runs", "agents", "chains", "workspace", "context", "skills", "rag"]);
+const NEEDS_WORKSPACE = new Set(["chat", "runs", "agents", "chains", "lab", "workspace", "context", "skills", "rag"]);
 
 async function needsSetup() {
   const [accounts, agents] = await Promise.all([
@@ -173,6 +174,7 @@ async function route() {
     else if (screen === "runs") await (a ? runScreen({ ...ctx, id: a }) : runsScreen(ctx));
     else if (screen === "agents") await agentsScreen({ ...ctx, scope: a, name: b });
     else if (screen === "chains") await chainsScreen({ ...ctx, scope: a, name: b });
+    else if (screen === "lab") await labScreen(ctx);
     else if (screen === "workspace") await workspaceScreen({ ...ctx, tab: a });
     else if (screen === "skills") await skillsScreen({ ...ctx, scope: a, folder: b });
     else if (screen === "accounts") await accountsScreen(ctx);

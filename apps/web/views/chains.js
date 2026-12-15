@@ -14,14 +14,14 @@ steps:
 Instrucciones comunes a todos los pasos (opcional).
 `;
 
-const PAUSE_MODES = [
+export const PAUSE_MODES = [
   ["ask", "Pausar donde diga la cadena"],
   ["all", "Pausar después de cada paso"],
   ["skip", "Sin pausas"],
 ];
 
 /** Polls while the screen is open; stops when leaving it. */
-function every(ms, fn) {
+export function every(ms, fn) {
   const timer = setInterval(fn, ms);
   onLeave(() => clearInterval(timer));
   fn();
@@ -96,7 +96,7 @@ export function pauseCard(p, onDecided) {
 }
 
 /** The pauses of this workspace, refreshed; a card stays while you write in it. */
-function pausesPanel() {
+export function pausesPanel() {
   const list = h("div", { class: "stack" });
   const shown = new Map();
   const section = h("section", { class: "section", hidden: true },
@@ -121,7 +121,7 @@ function pausesPanel() {
 }
 
 /** The steps of a chain run as they happen: GET /runs/:root/chain. */
-function progressPanel(rootRunId, onEnd) {
+export function progressPanel(rootRunId, onEnd) {
   const body = h("div", { class: "stack" }, h("p", { class: "muted" }, "Empezando…"));
   // Tool calls of the steps that wait for approval (a step is not a live chat: they are shown here).
   const approvals = h("div", { class: "stack" });
