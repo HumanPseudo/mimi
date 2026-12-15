@@ -78,6 +78,8 @@ export type OpenSessionOptions = {
   confirmLocalOnlyOff?: boolean;
   /** Pi session files: persisted (CLI) or in memory (API). */
   persistSessions?: boolean;
+  /** Pi extensions of the client itself, such as the CLI's startup header. */
+  extensions?: ExtensionFactory[];
   sandbox?: SandboxConfig | null;
   /**
    * Set by a client that can approve outside a terminal (the API): tool calls
@@ -318,7 +320,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
     });
   };
   const rag = hasRag(workspace.path);
-  const extensions = [limits, ...middlewares, proposeSkillExtension(), context, ...delegate, outputCheck, ...(rag ? [ragExtension(workspace, localOnly, () => currentRun)] : []), createCodemodeExtension(), createToolSearchExtension(), mcpExtension(agent), redactLast];
+  const extensions = [limits, ...middlewares, proposeSkillExtension(), context, ...delegate, outputCheck, ...(rag ? [ragExtension(workspace, localOnly, () => currentRun)] : []), createCodemodeExtension(), createToolSearchExtension(), mcpExtension(agent), redactLast, ...(opts.extensions ?? [])];
 
   const agentDir = getAgentDir();
   const trusted = await resolveTrust(workspace.path, agentDir, opts.askTrust);

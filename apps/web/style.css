@@ -268,24 +268,10 @@ input.num {
 }
 
 .brand-mark {
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--accent);
-  border-radius: 50%;
-  position: relative;
+  width: 30px;
+  height: 34px;
   flex: 0 0 auto;
-}
-
-.brand-mark::after {
-  content: "";
-  position: absolute;
-  width: 5px;
-  height: 5px;
-  background: var(--accent);
-  border-radius: 50%;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+  display: block;
 }
 
 /* The folder everything below acts on: big enough to notice when it changes. */

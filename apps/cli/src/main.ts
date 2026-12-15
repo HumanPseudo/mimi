@@ -2,6 +2,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { chain, chains, seed } from "./chain";
 import { initTheme, InteractiveMode, runPrintMode } from "@earendil-works/pi-coding-agent";
+import { mimiHeader } from "./header";
 import {
   captureEnvKeys,
   ConfigError,
@@ -178,6 +179,8 @@ async function main() {
 
 async function session(initial?: string) {
   let s;
+  // Filled once the session is open; the header renders after that.
+  const headerInfo = { workspace: "", agent: "" };
   try {
     s = await openSession({
       cwd,
@@ -188,6 +191,7 @@ async function session(initial?: string) {
       askTrust: process.stdin.isTTY ? (path) => confirm(`${path} tiene recursos de proyecto (.pi/: MCP, ajustes, skills). ¿Confías en esta carpeta?`) : undefined,
       confirmLocalOnlyOff: flags["confirm-local-only-off"],
       persistSessions: true,
+      extensions: [mimiHeader(headerInfo)],
     });
   } catch (error) {
     if (error instanceof SessionError) {
@@ -230,6 +234,7 @@ async function session(initial?: string) {
     await s.close(code === 0 ? "done" : o.status === "cancelled" ? "cancelled" : "failed", o.error ?? undefined);
     process.exit(code);
   }
+  Object.assign(headerInfo, { workspace: s.workspace.name, agent: s.agent.name });
   initTheme(s.runtime.services.settingsManager.getTheme(), true);
   await new InteractiveMode(s.runtime, { startupDiagnostics: s.runtime.takeUnreportedDiagnostics(), initialMessage: initial }).run();
 }
