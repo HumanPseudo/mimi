@@ -43,6 +43,9 @@ The quickest way is the dashboard, from any folder:
 cd ~/tesis && mimi dashboard           # opens the browser on this folder; Ctrl+C closes it
 ```
 
+Opening `mimi` in a terminal also opens the dashboard on that folder, so the
+TUI and the browser work side by side (`--no-dashboard` to skip it).
+
 Its first screen, Empezar, takes you through the passphrase, an account (a
 provider of Pi's catalog or any OpenAI-compatible endpoint, with its key stored
 as a secret) and the model of the `default` agent, picked from a list. This is
@@ -431,7 +434,14 @@ MIMI_PASSPHRASE=… bun run --cwd apps/api start
 ```
 
 `mimi dashboard` starts the API on the first free port from 7777 with a new
-token and opens `#token=…&ws=…`; Ctrl+C stops both. The vault starts locked at
+token and opens `#token=…&ws=…`; Ctrl+C stops both.
+
+`mimi` in a terminal (the TUI, not `-p`) does the same in the background
+before the session opens, unless `--no-dashboard`. Every terminal shares one
+dashboard: the one running is recorded in `~/.mimi/dashboard.json` (0600, it
+holds the token) and reused, and only the browser opens on the new folder. It
+outlives the TUI, since another terminal may be using it; `mimi dashboard stop`
+ends it. Its output goes to `~/.mimi/dashboard.log`. The vault starts locked at
 each start: unlock it in Empezar, Secretos, or in the chat when a message needs
 a `secret:` account (the message is sent again). With `bun run`, the token is
 new at each start unless you set `MIMI_API_TOKEN`; the browser keeps it. The
