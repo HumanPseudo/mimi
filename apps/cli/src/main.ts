@@ -59,7 +59,7 @@ import {
 import { AccountSchema, NameSchema, type Account } from "@harness/shared";
 import { desc, eq } from "drizzle-orm";
 import { askHidden, confirm } from "./ask";
-import { dashboard } from "./dashboard";
+import { dashboard, dashboardWithTui, stopDashboard } from "./dashboard";
 import { migrate } from "./migrate";
 
 // Read once, before anything is spawned, so no child process inherits it.
@@ -74,7 +74,7 @@ const askPassphrase = async () => {
 const HELP = `mimi: agentes por carpeta
 
   mimi [--agent <nombre>] [-p <prompt>]     abre la TUI (o responde una vez con -p)
-  mimi dashboard [--port <n>]               abre el dashboard en esta carpeta (cuentas, modelos, chat)
+  mimi dashboard [--port <n>] | stop        abre el dashboard en esta carpeta (lo reutiliza si ya está abierto) o lo cierra
   mimi init [lab|dev|audio]                 prepara el contexto de IA de la carpeta (como /init en la TUI)
   mimi context check | show | approve | reject  verifica el contexto, o revisa la propuesta de /init
   mimi agents                               agentes de esta carpeta y globales
@@ -99,6 +99,7 @@ const HELP = `mimi: agentes por carpeta
   mimi search <texto> [--mode grep|vector|hybrid]  busca en el índice, como la herramienta search
 
   --confirm-local-only-off   acepta abrir sin localOnly tras un run localOnly
+  --no-dashboard             abre la TUI sin lanzar el dashboard
   MIMI_PASSPHRASE            frase de paso sin preguntar (se borra del entorno al leerla)`;
 
 // `mimi run <skill> …`: everything after the skill name belongs to its script.
@@ -133,6 +134,7 @@ const parsed = (() => {
         "dry-run": { type: "boolean" },
         pause: { type: "boolean" },
         "no-pause": { type: "boolean" },
+        "no-dashboard": { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -171,7 +173,7 @@ async function main() {
   // `mimi init`: the TUI (or -p) starting with /init, which drafts in the open.
   if (cmd === "init") return session(`/init ${sub ?? ""}`.trim());
   if (cmd === "context") return context(sub);
-  if (cmd === "dashboard") return dashboard(cwd, flags.port);
+  if (cmd === "dashboard") return sub === "stop" ? stopDashboard() : dashboard(cwd, flags.port);
   if (cmd === "agents") return sub === "seed" ? seed({ update: flags.update, dryRun: flags["dry-run"] }) : agents();
   if (cmd === "chains") return chains(cwd);
   if (cmd === "chain") return chain(cwd, sub, flags.print ?? positionals.slice(2).join(" "), { confirmLocalOnlyOff: flags["confirm-local-only-off"], pause: flags.pause, noPause: flags["no-pause"] });
@@ -191,6 +193,10 @@ async function session(initial?: string) {
   let s;
   // Filled once the session is open; the header renders after that.
   const headerInfo = { workspace: "", agent: "" };
+  // The TUI comes with the dashboard, to use both at once. Before the session:
+  // the API needs the env: keys the session takes out of this process.
+  const interactive = process.stdin.isTTY && flags.print === undefined;
+  const dashboardLine = interactive && !flags["no-dashboard"] ? await dashboardWithTui(cwd) : null;
   try {
     s = await openSession({
       cwd,
@@ -228,6 +234,7 @@ async function session(initial?: string) {
   // A kill (timeout, systemd, terminal closed) must also close the run: turn it into an exit.
   process.once("SIGTERM", () => process.exit(143));
   console.error(`mimi · ${s.workspace.name} · agente ${s.agent.name} · ${s.routingReason}${s.localOnly ? " · localOnly" : ""}`);
+  if (dashboardLine) console.error(dashboardLine);
 
   // Without a terminal, /init leaves its proposal for `mimi context approve`.
   if (flags.print !== undefined || (initial && !process.stdin.isTTY)) {
