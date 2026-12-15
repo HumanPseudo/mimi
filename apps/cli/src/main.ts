@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { chain, chains, seed } from "./chain";
 import { initTheme, InteractiveMode, runPrintMode } from "@earendil-works/pi-coding-agent";
 import {
   captureEnvKeys,
@@ -8,6 +9,7 @@ import {
   credentialProblem,
   deliverKeys,
   finishRun,
+  runOutcome,
   getHistory,
   hasIdentity,
   initIdentity,
@@ -68,6 +70,10 @@ const HELP = `mimi: agentes por carpeta
   mimi init [lab|dev|audio]                 prepara el contexto de IA de la carpeta (como /init en la TUI)
   mimi context check | show | approve | reject  verifica el contexto, o revisa la propuesta de /init
   mimi agents                               agentes de esta carpeta y globales
+  mimi agents seed [--update] [--dry-run]   crea los agentes y cadenas de partida en ~/.mimi
+  mimi chains                               cadenas de agentes (~/.mimi/chains, .mimi/chains)
+  mimi chain <nombre> "<petición>"          ejecuta una cadena: cada paso pasa su respuesta al siguiente
+       [--pause | --no-pause]               pausa tras cada paso para revisar, o ninguna (por defecto: los pasos con pause)
   mimi runs                                 últimos runs de esta carpeta
   mimi account list | check [<n>] [--ping]
   mimi account add <n> --provider <p> --auth <secret:x|env:X|pi-login|none> [--base-url <url>] [--model <id>]...
@@ -112,6 +118,10 @@ const parsed = (() => {
         full: { type: "boolean" },
         mode: { type: "string" },
         port: { type: "string" },
+        update: { type: "boolean" },
+        "dry-run": { type: "boolean" },
+        pause: { type: "boolean" },
+        "no-pause": { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -151,7 +161,9 @@ async function main() {
   if (cmd === "init") return session(`/init ${sub ?? ""}`.trim());
   if (cmd === "context") return context(sub);
   if (cmd === "dashboard") return dashboard(cwd, flags.port);
-  if (cmd === "agents") return agents();
+  if (cmd === "agents") return sub === "seed" ? seed({ update: flags.update, dryRun: flags["dry-run"] }) : agents();
+  if (cmd === "chains") return chains(cwd);
+  if (cmd === "chain") return chain(cwd, sub, flags.print ?? positionals.slice(2).join(" "), { confirmLocalOnlyOff: flags["confirm-local-only-off"], pause: flags.pause, noPause: flags["no-pause"] });
   if (cmd === "runs") return runs();
   if (cmd === "account") return account(sub, name);
   if (cmd === "secret") return secret(sub, name);
@@ -194,7 +206,11 @@ async function session(initial?: string) {
   }
 
   // Pi's TUI ends the process itself (/quit, Ctrl+C): close the run synchronously.
-  process.once("exit", (code) => finishRun(getHistory(), s.runId(), { status: code === 0 ? "done" : code === 143 ? "cancelled" : "failed" }));
+  // Exit 0 is not success: a provider error (401, 503) ends the turn and the TUI goes on.
+  process.once("exit", (code) => {
+    const o = runOutcome(s.runtime.session.messages, { limitStop: s.limitStop() });
+    finishRun(getHistory(), s.runId(), code === 0 ? { status: o.status, error: o.error } : { status: code === 143 ? "cancelled" : "failed", error: o.error });
+  });
   // A kill (timeout, systemd, terminal closed) must also close the run: turn it into an exit.
   process.once("SIGTERM", () => process.exit(143));
   console.error(`mimi · ${s.workspace.name} · agente ${s.agent.name} · ${s.routingReason}${s.localOnly ? " · localOnly" : ""}`);
@@ -207,8 +223,11 @@ async function session(initial?: string) {
       console.error(`mimi: ${stop}`);
       code = 1;
     }
-    const last = s.runtime.session.messages.at(-1) as { stopReason?: string; errorMessage?: string } | undefined;
-    await s.close(code === 0 ? "done" : "failed", stop ?? (last?.stopReason === "error" ? last.errorMessage : undefined));
+    const o = runOutcome(s.runtime.session.messages, { limitStop: stop });
+    if (code === 0 && o.status !== "done") code = 1;
+    if (o.status === "failed" && o.error && o.error !== stop) console.error(`mimi: ${o.error}`);
+    for (const c of s.outputChecks()) console.error(`mimi: revisa la respuesta: ${c}`);
+    await s.close(code === 0 ? "done" : o.status === "cancelled" ? "cancelled" : "failed", o.error ?? undefined);
     process.exit(code);
   }
   initTheme(s.runtime.services.settingsManager.getTheme(), true);
