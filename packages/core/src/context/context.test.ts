@@ -73,7 +73,7 @@ describe("inventory", () => {
 
   test("git repo: ignored files stay out, the user's commits make it their own", () => {
     const ws = folder({ ".gitignore": "dist/\n", "dist/out.js": "", "main.go": "package main\n", "go.mod": "module x\n" });
-    const g = (...a: string[]) => spawnSync("git", ["-c", "user.email=yo@example.test", "-c", "user.name=Yo", ...a], { cwd: ws });
+    const g = (...a: string[]) => spawnSync("git", ["-c", "user.email=yo@example.test", "-c", "user.name=Yo", "-c", "commit.gpgsign=false", ...a], { cwd: ws });
     g("init", "-q");
     g("config", "user.email", "yo@example.test");
     g("add", ".");
