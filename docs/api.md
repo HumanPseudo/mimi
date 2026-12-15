@@ -138,6 +138,29 @@ API also denies them.
 
 `rag.json` itself is edited as the file kind `rag`.
 
+## Chains
+
+`GET /chains?workspace=` lists the chains of the folder and the global ones,
+with `shape` (`planner → preparer → executor`) and `missing` agents; files that
+do not parse go in `invalid` (`name`, `scope`, `error`) instead of failing the list.
+
+`POST /chains/:name/runs` `{ workspace, input, wait?, confirmLocalOnlyOff?, pauses?: "ask" | "all" | "skip" }`
+runs a chain. Without `wait`: `202 { rootRunId }` once the first step's run
+exists; follow it with `GET /runs/:id/chain`. When the chain ends, that root
+run's `metaJson.chainEnd` holds `{ status, error, steps, at }` (`steps` reached;
+a redone step counts once). A step after the first that cannot open (no account
+left) ends the chain as `failed`, with the reason. With `wait`: `201` (or `502`)
+`{ status, error, output, rootRunId, steps: [{ agent, runId, route, status, error, checks, outputChars }] }`.
+Approvals of its steps wait in Approvals.
+
+A step with `pause` waits for a decision (an hour, then the chain is cancelled):
+`GET /chains/pauses[?workspace=]` (404 for a workspace that is not registered) lists them (`runId`, `chain`, `step`/`total`,
+`agent`, `nextAgent`, `output`, `checks`), and `POST /chains/pauses/:runId`
+`{ action: "continue" | "cancel" | "edit", output? | "redo", feedback? }` decides.
+
+Errors: `chain_not_found` (404),
+`chain_invalid`, `agent_not_found` with the missing agents (422).
+
 ## Configuration files
 
 The dashboard edits the same files as the CLI and your editor. A file is named
@@ -147,6 +170,7 @@ by `kind` plus, depending on the kind, `workspace`, `scope` and `name`:
 |---|---|
 | `accounts` | `~/.mimi/accounts.json` |
 | `agent` | `~/.mimi/agents/<name>.md` (`scope=global`) or `.mimi/agents/<name>.md` |
+| `chain` | `~/.mimi/chains/<name>.md` (`scope=global`) or `.mimi/chains/<name>.md` |
 | `workspace-config` | `.mimi/config.json` |
 | `agents-md` | `AGENTS.md` |
 | `notes` | `.mimi/notes.md` |

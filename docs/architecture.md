@@ -39,10 +39,21 @@ and the API:
    extension filtered to the agent's `mcp:` list, the agent prompt appended to
    Pi's system prompt, the agent's tools (or only the sandboxed `bash`).
    mimi's own extensions: limits, middlewares, skill proposals, the context
-   protocol (`/init`, `propose_context`, the `exclude` guard; reviewer = the
-   `reviewer` agent's model) and the RAG (`search`, input passages, auto-index).
+   protocol (`/init`, `propose_context`, the `exclude` guard; the review is a
+   child run of the `context-reviewer` role), `delegate` (agents listed in
+   `delegates`), the output check, and the RAG (`search`, input passages,
+   auto-index). The agent's contract (`receives`, `returns`, its delegates) is
+   appended to its prompt.
 8. Every Pi session is one run: `/new`, `/resume` and `/fork` close the run and
    open another. Finished messages, tool calls and usage are written as they happen.
+   How a run ended comes from its last message (`runOutcome`): a provider error
+   is `failed` even if the TUI exits 0.
+
+`askAgent` (same file) runs one task for one agent through `openSession` and
+returns its final answer: the `delegate` tool and the `/init` review use it, so
+another agent always goes through the same routing, limits and history, as a
+child run (`parentRunId`) that inherits `localOnly`, scope and sandbox
+(`delegate.ts`: no cycles, depth ≤ 3, no localOnly → cloud).
 
 The API keeps a chat's session open between messages (`apps/api/src/live.ts`)
 and streams its events; the history is still written by `openSession`.

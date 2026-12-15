@@ -150,6 +150,10 @@ An account (`accounts.json`):
   fine). Without it, it uses Pi's built-in provider and catalog: one per provider.
 - Local = `baseUrl` on `localhost`, `127.0.0.1` or `::1`. `"paused": true` takes
   an account out of routing.
+- A local model should declare its real context, as the server was started
+  (`llama-server -c 16384`): `"models": [{ "id": "llama3.1", "contextWindow": 16384 }]`.
+  Without it Pi assumes a large window and does not compact in time; automatic
+  document passages take at most 20% of it.
 
 An agent (`agents/<name>.md`):
 
@@ -161,9 +165,80 @@ tools: [read, grep, bash]     # omitted: Pi's defaults
 mcp: [reaper]                 # omitted: every server of mcp.json
 localOnly: false
 middlewares: [approvals, trim-results]   # replaces the workspace's list
+description: Revisa cambios     # shown to the agents that can delegate to it
+receives: Qué revisar           # what it gets as input
+returns: Problemas con archivo:línea, o OK   # what its final answer must hold
+delegates: [reviewer]           # agents it may hand work to (`delegate` tool)
 ---
 Prompt, appended to Pi's system prompt.
 ```
+
+`receives`, `returns` and the `delegates` (with their descriptions and what
+they return) go into the agent's system prompt. With `delegates`, the agent gets
+a `delegate` tool: the other agent runs a self-contained task as a **child run**
+(`parentRunId`, `GET /runs/:id/chain`) with its own routing (chain, fallback,
+keys, limits, budget), inherits `localOnly`, the target scope and the sandbox,
+and its final answer comes back with mimi's check of it. No cycles, at most
+three levels down, and a `localOnly` agent never answers to a cloud one (D10).
+Its approval prompts wait for the dashboard (API) or are blocked (terminal).
+
+Roles: `/init` drafts are reviewed by the `context-reviewer` role, which is
+`roles["context-reviewer"]` of `.mimi/config.json`, else the agent named
+`context-reviewer`, else `reviewer`. The review is a child run too.
+
+Every final answer gets a procedural check (0 tokens): characters of a script
+the conversation does not use (a model mixing in Chinese, say), cited files or
+`path:line` that do not exist, and a last turn whose tool calls all failed (a
+tool the agent does not have, a denied or blocked call): the run is `done` but
+may have done nothing. The TUI warns, `-p` prints it on stderr, the API
+sends a `checks` event, and the run keeps it in `metaJson.outputChecks`.
+
+## Chains of agents
+
+Each agent works alone (`mimi --agent planner -p "…"` only plans) and as a step
+of a chain set by hand in `~/.mimi/chains/<name>.md` (or `.mimi/chains/`, which
+wins in that folder). Each step's final answer is the next step's input:
+
+```markdown
+---
+description: Ciberseguridad: plan con NVIDIA, preparación con Opus, ejecución local
+steps:
+  - {agent: planner, model: nvidia/minimaxai/minimax-m3.1-flash, pause: true}   # model only for this chain
+  - {agent: preparer, model: claude/claude-opus-4-7, pause: true}
+  - {agent: executor, localOnly: true}
+---
+Shared instructions, given to every step.
+```
+
+`pause: true` stops after that step so you review its answer before the next
+one gets it: **continue**, **edit** it (in `$VISUAL`/`$EDITOR`; the next step
+gets your version), **ask for changes** (the same agent redoes the step with your
+comments, as a new run) or **cancel**. `mimi chain … --pause` pauses after every
+step, `--no-pause` never; without a terminal, a chain that pauses stops there.
+Each decision is kept in the step's run (`metaJson.review`).
+
+A step can also set `fallback`, `delegates`, its own `task` (`{{input}}`,
+`{{previous}}`, `{{previous_agent}}`) and `next: [dev, devops]`: the step picks
+who follows (its answer ends with `Siguiente: <agente>`), so `planner` can plan
+and hand the work to whoever it needs. Every step is a run whose parent is the
+step before (one tree in the history), with its own routing; after a local-only
+step, the next steps are local-only too.
+
+```sh
+mimi chains                          # the chains and their shape
+mimi chain ciber "audita 10.0.0.5"   # steps on stderr as they end, the last answer on stdout
+mimi agents seed [--update]          # starting agents and chains (planner, preparer, executor,
+                                     # reviewer, dev, devops, writer; ciber, dev, auto)
+```
+
+`seed` never overwrites without `--update`, which rewrites prompt, tools and
+contract but keeps each agent's model, fallback, MCP servers and middlewares (the
+old file stays in `~/.mimi/.history`). In the terminal, a step's tool call that
+needs approval asks there; from the API it waits in the dashboard.
+
+In the dashboard, **Cadenas** does the same: create and edit a chain file, run it
+(pausing where the chain says, after every step or never), decide the pending
+pauses, and follow the steps' runs with their warnings and approvals.
 
 ## Skills
 
