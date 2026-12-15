@@ -1,4 +1,5 @@
-import { join, sep } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -37,7 +38,7 @@ import { contextExtension, type Reviewer } from "./context/extension";
 import { citation, hasRag, indexWorkspace, loadRagConfig, ragStale, searchWorkspace, type EmbedAccess } from "./rag";
 import { Type } from "typebox";
 import { mimiHome } from "./files";
-import { finishRun, lastRunWasLocalOnly, logSecretAccess, mergeRunMeta, openHistory, recordSession, registerWorkspace, startRun, textOf, type History } from "./history";
+import { finishRun, lastRunWasLocalOnly, logSecretAccess, mergeRunMeta, openHistory, recordSession, registerWorkspace, reopenRun, startRun, textOf, type History } from "./history";
 import { Cooldown, pickRoute, shortError, type Route } from "./routing";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { accountOverLimit, workspaceOverBudget } from "./usage";
@@ -76,8 +77,10 @@ export type OpenSessionOptions = {
   askTrust?: (path: string) => Promise<boolean>;
   /** Required to drop localOnly after a localOnly run in the same workspace. */
   confirmLocalOnlyOff?: boolean;
-  /** Pi session files: persisted (CLI) or in memory (API). */
+  /** Pi session files: persisted in ~/.mimi/sessions, or in memory (delegated runs). */
   persistSessions?: boolean;
+  /** Continue a finished run from its saved Pi session: same run, same conversation. */
+  resume?: { runId: string; sessionFile: string };
   /** Pi extensions of the client itself, such as the CLI's startup header. */
   extensions?: ExtensionFactory[];
   sandbox?: SandboxConfig | null;
@@ -115,6 +118,25 @@ export type OpenSession = {
   close(status?: "done" | "failed" | "cancelled", error?: string): Promise<void>;
 };
 
+const sessionsDir = () => join(mimiHome(), "sessions");
+const sessionFileOk = (file: string) => resolve(file).startsWith(sessionsDir() + sep) && existsSync(file);
+
+/**
+ * The saved Pi session a finished run can continue from, or null: a run still
+ * running belongs to whoever has it open, and a sandbox cannot be rebuilt.
+ */
+export function savedSession(run: { status: string; metaJson: string | null }): string | null {
+  if (run.status === "running") return null;
+  let meta: { piSession?: unknown; sandbox?: unknown };
+  try {
+    meta = JSON.parse(run.metaJson ?? "{}");
+  } catch {
+    return null;
+  }
+  if (meta.sandbox || typeof meta.piSession !== "string") return null;
+  return sessionFileOk(meta.piSession) ? meta.piSession : null;
+}
+
 function chainOf(agent: Agent) {
   return [...(agent.model ? [agent.model] : []), ...(agent.fallback ?? [])];
 }
@@ -139,6 +161,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
   const localOnly = localOnlyFrom.length > 0;
   const delegation: Delegation = opts.delegation ?? { depth: 0, ancestry: [agent.name] };
 
+  if (opts.resume && !sessionFileOk(opts.resume.sessionFile)) throw new SessionError("session_not_found");
   const db = getHistory();
   const workspaceId = registerWorkspace(db, workspace);
   const overBudget = workspaceOverBudget(db, workspaceId);
@@ -332,6 +355,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
   }
 
   let stopRecording: (() => void) | null = null;
+  let resumeRun = opts.resume?.runId ?? "";
   let currentSession: { messages: readonly unknown[] } | null = null;
 
   const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
@@ -374,7 +398,12 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
       finishRun(db, currentRun, { status: previous.status, error: previous.error });
     }
     currentSession = created.session;
-    currentRun = startRun(db, {
+    if (resumeRun) {
+      currentRun = resumeRun;
+      resumeRun = "";
+      reopenRun(db, currentRun);
+      mergeRunMeta(db, currentRun, { resumedAt: new Date().toISOString(), resumedWith: `${picked.route.account}/${picked.route.modelId}` });
+    } else currentRun = startRun(db, {
       workspaceId,
       source: opts.source,
       agent: agent.name,
@@ -393,9 +422,11 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
   };
 
   try {
-    const sessionManager = opts.persistSessions
-      ? SessionManager.create(workspace.path, join(mimiHome(), "sessions"))
-      : SessionManager.inMemory(workspace.path);
+    const sessionManager = opts.resume
+      ? SessionManager.open(opts.resume.sessionFile, sessionsDir(), workspace.path)
+      : opts.persistSessions
+        ? SessionManager.create(workspace.path, sessionsDir())
+        : SessionManager.inMemory(workspace.path);
     const runtime = await createAgentSessionRuntime(createRuntime, { cwd: workspace.path, agentDir, sessionManager });
     let closed = false;
     return {

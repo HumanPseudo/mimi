@@ -29,7 +29,8 @@ The 50 most recent runs. Each run has `source` (`cli` | `api`), `agent`,
 ## `GET /runs/:id`
 
 The run with `messages` (one per finished message, in order), `toolCalls` and
-`usageEvents` (tokens and cost per model response, by account).
+`usageEvents` (tokens and cost per model response, by account). `resumable` is
+true when the run is not live and its saved Pi session can continue.
 
 ## `GET /runs/:id/chain`
 
@@ -85,8 +86,15 @@ message makes it `running` again. Stopping the API marks what is running as
 `cancelled`. `GET /runs/:id` includes `live: { kind, busy }` while it is open;
 `kind` is `chat`, `skill` or `index`.
 
-- `POST /runs/:id/messages` `{ "input": "…" }`: 202; 409 `run_busy` during a
-  turn; 404 `run_not_live` once the session closed (start a new chat).
+A chat's Pi session is saved in `~/.mimi/sessions/`, so a closed chat (idle, or
+the API restarted) continues in the same run with the whole conversation. Runs
+that are still `running`, use a sandbox, or never got a saved session cannot.
+
+- `POST /runs/:id/messages` `{ "input": "…", "confirmLocalOnlyOff"?: true }`:
+  202, reopening a closed chat first; 409 `run_busy` during a turn, 409
+  `run_not_resumable` when it cannot continue, and the errors of `POST /runs`.
+- `POST /runs/:id/resume` `{ "confirmLocalOnlyOff"?: true }`: reopens a closed
+  chat without a message, so a client can follow `events` before sending.
 - `POST /runs/:id/cancel`: stops the current turn (the chat stays open) or kills
   a skill's script and everything it started.
 - `DELETE /runs/:id/live`: closes the chat now.

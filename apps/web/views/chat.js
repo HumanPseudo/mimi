@@ -44,6 +44,9 @@ export async function chatScreen({ runId, render }) {
   const info = h("div", { class: "muted chat-status", "aria-live": "polite" });
   let streaming = null;
   let busy = false;
+  // A closed chat whose Pi session was saved reopens on the next message.
+  let live = false;
+  let resumable = false;
   const setBusy = (b) => {
     busy = b;
     send.disabled = b;
@@ -84,14 +87,31 @@ export async function chatScreen({ runId, render }) {
     } else if (e.type === "status") {
       setBusy(Boolean(e.busy));
       info.replaceChildren(statusEl(e.status), e.error ? h("span", { class: "error" }, ` ${e.error}`) : "");
-      if (e.live === false) {
-        info.append(" · sesión cerrada: el historial queda; para seguir, empieza un chat nuevo.");
-        send.disabled = true;
+      if (e.live) live = true;
+      else if (e.live === false) {
+        live = false;
+        if (resumable) info.append(" · conversación guardada: escribe para seguirla.");
+        else {
+          info.append(" · sesión cerrada: el historial queda; para seguir, empieza un chat nuevo.");
+          send.disabled = true;
+        }
       }
     } else if (e.type === "closed") {
-      info.append(" · sesión cerrada.");
-      send.disabled = true;
+      live = false;
+      resumable = true;
+      info.append(" · en pausa: escribe para seguir la conversación.");
     }
+  }
+
+  /** Reopens the saved session and follows its events before the message goes out. */
+  async function reopen(confirmLocalOnlyOff) {
+    await api("POST", `/runs/${runId}/resume`, { confirmLocalOnlyOff });
+    await new Promise((resolve) => {
+      follow(`/runs/${runId}/events`, (e) => {
+        onEvent(e);
+        resolve();
+      }, { onLeave }).finally(resolve);
+    });
   }
 
   async function start(confirmLocalOnlyOff = false) {
@@ -103,6 +123,8 @@ export async function chatScreen({ runId, render }) {
         input.value = "";
         location.hash = `#/chat/${r.runId}`;
       } else {
+        setBusy(true);
+        if (!live) await reopen(confirmLocalOnlyOff);
         setBusy(true);
         await api("POST", `/runs/${runId}/messages`, { input: text });
         input.value = "";
@@ -116,6 +138,10 @@ export async function chatScreen({ runId, render }) {
         );
       } else if (Array.isArray(e.data.detail) && e.data.detail.some((d) => d.why === "almacén de secretos bloqueado")) {
         info.replaceChildren(vaultBox({ initialized: true, unlocked: false }, () => start()));
+      } else if (e.data.error === "run_not_resumable" || e.data.error === "session_not_found") {
+        resumable = false;
+        send.disabled = true;
+        info.replaceChildren(h("span", { class: "error" }, "Esta conversación no se guardó y no se puede seguir. "), h("a", { href: "#/chat" }, "Empezar un chat nuevo"));
       } else if (["no_model_available", "agent_not_found", "agent_without_model"].includes(e.data.error)) {
         info.replaceChildren(h("span", { class: "error" }, e.message, " "), h("a", { href: "#/start" }, "Elegir modelo o cuenta"));
       } else {
@@ -175,6 +201,8 @@ export async function chatScreen({ runId, render }) {
         add(m.role === "user" ? "user" : "assistant", m.content);
       }
     }
+    live = Boolean(r.live);
+    resumable = Boolean(r.resumable);
     if (r.live) {
       for (const a of r.approvals.filter((x) => x.status === "pending").reverse()) {
         list.append(approvalCard({ ...a, args: a.argsJson }));

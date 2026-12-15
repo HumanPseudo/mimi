@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { asc, desc, eq } from "drizzle-orm";
-import { findWorkspace, getHistory, listApprovals, openSession, SessionError, tables, type OpenSession } from "@harness/core";
+import { findWorkspace, getHistory, listApprovals, openSession, savedSession, SessionError, tables, type OpenSession } from "@harness/core";
 import { streamSSE } from "hono/streaming";
 import { announceApproval, getLive, startChat } from "../live";
 import { assertAllowHostsWithinScope, assertScopeWithin, normalizeAllowHosts, type SandboxConfig } from "@harness/sandbox";
@@ -22,6 +22,7 @@ type RunBody = {
 
 const SESSION_ERRORS: Record<string, 400 | 404 | 409> = {
   agent_not_found: 404,
+  session_not_found: 409,
   agent_without_model: 409,
   no_model_available: 409,
   no_local_model_available: 409,
@@ -94,6 +95,7 @@ runsRoute.get("/:id", (c) => {
     ok: true,
     run,
     live: liveRun ? { kind: liveRun.kind, busy: liveRun.busy } : null,
+    resumable: !liveRun && savedSession(run) !== null,
     messages: db.select().from(tables.messages).where(eq(tables.messages.runId, id)).orderBy(asc(tables.messages.seq)).all(),
     toolCalls: db.select().from(tables.toolCalls).where(eq(tables.toolCalls.runId, id)).orderBy(asc(tables.toolCalls.startedAt)).all(),
     usageEvents: db.select().from(tables.usageEvents).where(eq(tables.usageEvents.runId, id)).orderBy(asc(tables.usageEvents.measuredAt)).all(),
@@ -161,6 +163,7 @@ runsRoute.post("/", async (c) => {
       confirmLocalOnlyOff: body.confirmLocalOnlyOff === true,
       sandbox,
       onApprovalRequest: announceApproval,
+      persistSessions: true,
       run: { title: typeof body.title === "string" ? body.title.trim() || null : null, parentRunId, targetScope },
     });
   } catch (error) {
@@ -179,17 +182,66 @@ runsRoute.post("/", async (c) => {
   return c.json({ ok: chat.status === "done", run, routingReason: s.routingReason }, chat.status === "done" ? 201 : 502);
 });
 
-/** Another message in a live chat. */
+type Chat = ReturnType<typeof startChat>;
+const resuming = new Map<string, Promise<Chat>>();
+
+/**
+ * The live chat of a run, reopened from its saved Pi session when it closed
+ * (idle, or the API restarted). Two requests at once share one reopening.
+ */
+async function chatOf(id: string, confirmLocalOnlyOff: boolean): Promise<Chat | { refused: string; status: 404 | 409 | 400; detail?: unknown }> {
+  const liveRun = getLive(id);
+  if (liveRun) return liveRun.kind === "chat" ? (liveRun as Chat) : { refused: "run_not_chat", status: 409 };
+  const pending = resuming.get(id);
+  if (pending) return pending;
+  const db = getHistory();
+  const run = db.select().from(tables.runs).where(eq(tables.runs.id, id)).get();
+  if (!run) return { refused: "run_not_found", status: 404 };
+  const sessionFile = savedSession(run);
+  if (!sessionFile) return { refused: "run_not_resumable", status: 409 };
+  const ws = findWorkspace(db, run.workspaceId);
+  if (!ws) return { refused: "workspace_not_registered", status: 404 };
+  const meta = JSON.parse(run.metaJson ?? "{}") as { agentOverride?: Record<string, unknown> };
+  const opening = openSession({
+    cwd: ws.path,
+    source: "api",
+    agent: run.agent ?? undefined,
+    agentOverride: meta.agentOverride,
+    inheritLocalOnly: run.localOnly,
+    confirmLocalOnlyOff,
+    onApprovalRequest: announceApproval,
+    resume: { runId: id, sessionFile },
+  }).then(startChat);
+  resuming.set(id, opening);
+  try {
+    return await opening;
+  } catch (error) {
+    if (error instanceof SessionError) return { refused: error.message, status: SESSION_ERRORS[error.message] ?? 400, detail: error.detail ?? null };
+    throw error;
+  } finally {
+    resuming.delete(id);
+  }
+}
+
+/** Reopens a closed chat so a client can follow its events before sending. */
+runsRoute.post("/:id/resume", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { confirmLocalOnlyOff?: boolean };
+  const chat = await chatOf(c.req.param("id"), body.confirmLocalOnlyOff === true);
+  if ("refused" in chat) return c.json({ ok: false, error: chat.refused, detail: chat.detail ?? null }, chat.status);
+  return c.json({ ok: true, runId: chat.id });
+});
+
+/** Another message in a chat; a closed one is reopened from its saved session. */
 runsRoute.post("/:id/messages", async (c) => {
-  const run = getLive(c.req.param("id"));
-  if (!run || run.kind !== "chat") return c.json({ ok: false, error: "run_not_live" }, 404);
-  if (run.busy) return c.json({ ok: false, error: "run_busy" }, 409);
-  const body = (await c.req.json().catch(() => ({}))) as { input?: string };
+  const body = (await c.req.json().catch(() => ({}))) as { input?: string; confirmLocalOnlyOff?: boolean };
   const input = typeof body.input === "string" ? body.input.trim() : "";
   if (!input) return c.json({ ok: false, error: "input_required" }, 400);
   if (input.length > 20000) return c.json({ ok: false, error: "input_too_large" }, 413);
-  void (run as ReturnType<typeof startChat>).send(input);
-  return c.json({ ok: true, runId: run.id }, 202);
+  const chat = await chatOf(c.req.param("id"), body.confirmLocalOnlyOff === true);
+  if ("refused" in chat) return c.json({ ok: false, error: chat.refused, detail: chat.detail ?? null }, chat.status);
+  if (chat.busy) return c.json({ ok: false, error: "run_busy" }, 409);
+  void chat.send(input);
+  return c.json({ ok: true, runId: chat.id }, 202);
 });
 
 /** Stops the current turn (chat) or the script (skill). A chat stays open for more messages. */

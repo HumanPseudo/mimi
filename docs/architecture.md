@@ -56,7 +56,9 @@ child run (`parentRunId`) that inherits `localOnly`, scope and sandbox
 (`delegate.ts`: no cycles, depth ≤ 3, no localOnly → cloud).
 
 The API keeps a chat's session open between messages (`apps/api/src/live.ts`)
-and streams its events; the history is still written by `openSession`.
+and streams its events; the history is still written by `openSession`. Pi
+session files are saved for the CLI and the API, and `openSession({ resume })`
+reopens one into the same run, so a chat outlives the idle close and a restart.
 
 Configuration lives in files and is validated with the zod schemas of
 `packages/shared`. The dashboard writes them through `config-files.ts`: hash

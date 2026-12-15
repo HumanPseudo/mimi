@@ -122,7 +122,7 @@ offers to encrypt the keys it finds in the environment or the `.env` beside it.
 ├── agents/<name>.md       # global agents
 ├── middlewares/<name>.ts  # your own middlewares
 ├── steps/<name>/SKILL.md  # global skills for `mimi run`
-├── sessions/              # Pi session files of the CLI
+├── sessions/              # Pi session files (CLI and dashboard chats, so they can continue)
 └── mimi.db                # history (runs, messages, tool calls, usage, secret access)
 
 <workspace>/
