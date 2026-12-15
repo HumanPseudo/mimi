@@ -5,7 +5,7 @@ import { join, relative, sep } from "node:path";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 // Not in the package's "exports"; see session.ts.
 import { loadMcpConfig } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/config.js";
-import { AccountsFileSchema, AgentFrontmatterSchema, NameSchema, RagConfigSchema, WorkspaceConfigSchema } from "@harness/shared";
+import { AccountsFileSchema, AgentFrontmatterSchema, ChainFrontmatterSchema, NameSchema, RagConfigSchema, WorkspaceConfigSchema } from "@harness/shared";
 import type { z } from "zod";
 import { accountsPath, checkAccounts } from "./accounts";
 import { ConfigError, mimiHome, writeFileAtomic } from "./files";
@@ -16,7 +16,7 @@ import { resolveMiddlewares } from "./middleware";
  * editor use: reads return a hash, writes need it (optimistic locking), and the
  * previous content is kept in a .history folder to undo from the web.
  */
-export const CONFIG_FILE_KINDS = ["accounts", "agent", "workspace-config", "agents-md", "notes", "mcp", "skill", "rag"] as const;
+export const CONFIG_FILE_KINDS = ["accounts", "agent", "chain", "workspace-config", "agents-md", "notes", "mcp", "skill", "rag"] as const;
 export type ConfigFileKind = (typeof CONFIG_FILE_KINDS)[number];
 export type ConfigFileRef = {
   kind: ConfigFileKind;
@@ -24,7 +24,7 @@ export type ConfigFileRef = {
   workspace?: string;
   /** Agent name, or a skill's folder name. */
   name?: string;
-  /** Agents: ~/.mimi/agents or .mimi/agents. Skills: ~/.mimi/steps or .pi/skills. */
+  /** Agents: ~/.mimi/agents or .mimi/agents. Chains: ~/.mimi/chains or .mimi/chains. Skills: ~/.mimi/steps or .pi/skills. */
   scope?: "global" | "workspace";
 };
 
@@ -60,6 +60,10 @@ function locate(ref: ConfigFileRef): { path: string; root: string; historyDir: s
     case "agent": {
       const at = ref.scope === "global" ? global : ws();
       return { ...at, path: join(at.root, ref.scope === "global" ? "agents" : ".mimi/agents", `${name()}.md`) };
+    }
+    case "chain": {
+      const at = ref.scope === "global" ? global : ws();
+      return { ...at, path: join(at.root, ref.scope === "global" ? "chains" : ".mimi/chains", `${name()}.md`) };
     }
     case "skill": {
       const at = ref.scope === "global" ? global : ws();
@@ -111,6 +115,9 @@ async function validate(kind: ConfigFileKind, content: string, path: string) {
     }
   } else if (kind === "agent") {
     const parsed = AgentFrontmatterSchema.safeParse(frontmatterOf(content));
+    if (!parsed.success) throw new ConfigInvalidError(issues(parsed.error));
+  } else if (kind === "chain") {
+    const parsed = ChainFrontmatterSchema.safeParse(frontmatterOf(content));
     if (!parsed.success) throw new ConfigInvalidError(issues(parsed.error));
   } else if (kind === "workspace-config") {
     const parsed = WorkspaceConfigSchema.safeParse(parseJson(content));
@@ -183,7 +190,7 @@ export async function writeConfigFile(ref: ConfigFileRef, content: string, expec
 
 /** Agents only: the file goes to its versions, so it can be restored. */
 export function deleteConfigFile(ref: ConfigFileRef, expectedHash: string) {
-  if (ref.kind !== "agent") throw new Error("config_delete_not_allowed");
+  if (ref.kind !== "agent" && ref.kind !== "chain") throw new Error("config_delete_not_allowed");
   const { path } = locate(ref);
   const current = readConfigFile(ref);
   if (!current.exists || current.hash !== expectedHash) throw new ConfigConflictError(current.hash);

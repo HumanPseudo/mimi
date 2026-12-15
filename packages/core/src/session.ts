@@ -25,16 +25,19 @@ import { loadMcpConfig } from "../../../node_modules/@earendil-works/pi-coding-a
 import { startSandbox, type SandboxConfig, type SandboxRuntime } from "@harness/sandbox";
 import type { Account, AccountsFile } from "@harness/shared";
 import { isLocalAccount, loadAccounts, modelsPath, takeEnvKeys, writeModelsJson } from "./accounts";
-import { loadAgent, type Agent } from "./agents";
+import { agentContract, loadAgent, roleAgent, type Agent } from "./agents";
+import { delegateExtension, delegationProblem, type AgentAnswer, type Delegation } from "./delegate";
+import { checkOutput, checkToolErrors, runOutcome } from "./outcome";
+import { runChainWith, type ChainResult, type RunChainOptions } from "./chains";
 import { awaitApproval, type ApprovalRow } from "./approvals";
-import { DEFAULT_MIDDLEWARES, resolveMiddlewares } from "./middleware";
+import { DEFAULT_MIDDLEWARES, resolveMiddlewares, type ApprovalRequest } from "./middleware";
 import { addSecretValue } from "./redact";
 import { proposeSkillExtension } from "./skills";
-import { contextExtension, type ReviewModel } from "./context/extension";
+import { contextExtension, type Reviewer } from "./context/extension";
 import { citation, hasRag, indexWorkspace, loadRagConfig, ragStale, searchWorkspace, type EmbedAccess } from "./rag";
 import { Type } from "typebox";
 import { mimiHome } from "./files";
-import { finishRun, lastRunWasLocalOnly, logSecretAccess, openHistory, recordSession, registerWorkspace, startRun, type History } from "./history";
+import { finishRun, lastRunWasLocalOnly, logSecretAccess, mergeRunMeta, openHistory, recordSession, registerWorkspace, startRun, textOf, type History } from "./history";
 import { Cooldown, pickRoute, shortError, type Route } from "./routing";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { accountOverLimit, workspaceOverBudget } from "./usage";
@@ -82,6 +85,14 @@ export type OpenSessionOptions = {
    */
   onApprovalRequest?: (request: ApprovalRow) => void;
   run?: { title?: string | null; parentRunId?: string | null; targetScope?: string | null; meta?: Record<string, unknown> };
+  /** A delegated session: localOnly is inherited (it can only turn on). */
+  inheritLocalOnly?: boolean;
+  /** A chain step: what the chain changes of the agent for this run only. */
+  agentOverride?: Partial<Pick<Agent, "model" | "fallback" | "delegates" | "localOnly">>;
+  /** Asks in a terminal outside Pi's TUI (a chain in the CLI); onApprovalRequest wins when both are set. */
+  approve?: (request: ApprovalRequest) => Promise<boolean>;
+  /** Where this session sits in a delegation; omitted for a session the user opened. */
+  delegation?: Delegation;
 };
 
 export type OpenSession = {
@@ -97,6 +108,8 @@ export type OpenSession = {
   runId(): string;
   /** Why mimi stopped the last turn (workspace budget, or every account over its limit), or null. */
   limitStop(): string | null;
+  /** Problems the procedural check found in the last final answer (0 tokens). */
+  outputChecks(): string[];
   close(status?: "done" | "failed" | "cancelled", error?: string): Promise<void>;
 };
 
@@ -110,16 +123,26 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
   captureEnvKeys(accounts);
 
   const agentName = opts.agent ?? workspace.config.agent ?? "default";
-  const agent = loadAgent(agentName, workspace.path);
-  if (!agent) throw new SessionError("agent_not_found", agentName);
-  const localOnly = Boolean(workspace.config.localOnly || agent.localOnly);
+  const loaded = loadAgent(agentName, workspace.path);
+  if (!loaded) throw new SessionError("agent_not_found", agentName);
+  const override = Object.fromEntries(Object.entries(opts.agentOverride ?? {}).filter(([, v]) => v !== undefined));
+  const agent: Agent = { ...loaded, ...override };
+  // Why the run is local-only: only a workspace or agent setting that disappears is a downgrade.
+  const localOnlyFrom = [
+    ...(workspace.config.localOnly ? ["workspace"] : []),
+    ...(loaded.localOnly ? ["agent"] : []),
+    ...(override.localOnly && !loaded.localOnly ? ["chain"] : []),
+    ...(opts.inheritLocalOnly ? ["inherited"] : []),
+  ];
+  const localOnly = localOnlyFrom.length > 0;
+  const delegation: Delegation = opts.delegation ?? { depth: 0, ancestry: [agent.name] };
 
   const db = getHistory();
   const workspaceId = registerWorkspace(db, workspace);
   const overBudget = workspaceOverBudget(db, workspaceId);
   if (overBudget) throw new SessionError("budget_exceeded", overBudget);
   // .mimi/ is writable by the agent: dropping localOnly must come from the user.
-  if (!localOnly && !opts.confirmLocalOnlyOff && lastRunWasLocalOnly(db, workspaceId)) {
+  if (!localOnly && !opts.confirmLocalOnlyOff && lastRunWasLocalOnly(db, workspaceId, agent.name)) {
     throw new SessionError("local_only_downgrade");
   }
 
@@ -159,7 +182,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
   let limitStop: string | null = null;
   const piToAccount = new Map(Object.entries(accounts).map(([n, a]) => [a.baseUrl ? n : a.provider, n]));
   const middlewares = await resolveMiddlewares(agent.middlewares ?? workspace.config.middlewares ?? DEFAULT_MIDDLEWARES, {
-    approve: opts.onApprovalRequest ? (req) => awaitApproval(db, currentRun || null, req, opts.onApprovalRequest) : undefined,
+    approve: opts.onApprovalRequest ? (req) => awaitApproval(db, currentRun || null, req, opts.onApprovalRequest) : opts.approve,
   });
   const redactLast = middlewares.pop()!;
   let notify: ((message: string) => void) | null = null;
@@ -205,6 +228,12 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
   // The budget is checked before every turn, not only at routing: a long session can cross it.
   const limits: ExtensionFactory = (pi) => {
     pi.on("agent_start", () => void (limitStop = null));
+    // A reply that overflowed the model's context is dropped to compact and retry:
+    // when compacting fails, this is the only trace of why the turn ended.
+    pi.on("session_compact_failed", (event) => {
+      if (event.reason !== "overflow" || event.aborted) return;
+      limitStop = `la conversación no cabe en el contexto del modelo: ${event.errorMessage ?? "no se pudo compactar"}`;
+    });
     pi.on("turn_start", async (_event, ctx) => {
       notify = ctx.hasUI ? (m) => ctx.ui.notify(m, "warning") : null;
       const stop = (why: string) => {
@@ -220,23 +249,76 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
       if (!next.ok) stop(`ninguna cuenta disponible: ${next.skipped.map((s) => `${s.ref}: ${s.why}`).join("; ")}`);
     });
   };
-  // /init drafts are reviewed once by the `reviewer` agent's model (a local one under localOnly).
-  const reviewerAgent = agent.name === "reviewer" ? null : loadAgent("reviewer", workspace.path);
-  const reviewerRef = reviewerAgent?.model;
-  const reviewerAccount = reviewerRef ? reviewerRef.slice(0, reviewerRef.indexOf("/")) : null;
-  if (reviewerAccount && accounts[reviewerAccount] && (!localOnly || isLocalAccount(accounts[reviewerAccount]))) {
-    await deliverKeys(modelRuntime, accounts, [reviewerAccount]);
-  }
-  const review = (): ReviewModel | null => {
-    if (!reviewerRef || !reviewerAccount) return null;
-    const account = accounts[reviewerAccount];
-    if (!account || account.paused || (localOnly && !isLocalAccount(account)) || down.has(reviewerAccount)) return null;
-    const model = modelRuntime.getModel(account.baseUrl ? reviewerAccount : account.provider, reviewerRef.slice(reviewerAccount.length + 1));
-    return model ? { model, label: reviewerRef } : null;
+  // Other agents run as child runs: their own routing (chain, fallback, keys,
+  // limits), and they inherit localOnly, the target scope and the sandbox.
+  const askChild = (to: string, task: string, signal: AbortSignal | undefined, title: string) =>
+    askAgent({
+      cwd: workspace.path,
+      source: opts.source,
+      agent: to,
+      task,
+      signal,
+      title,
+      passphrase: opts.passphrase,
+      onApprovalRequest: opts.onApprovalRequest,
+      approve: opts.approve,
+      parent: { runId: currentRun, agent: agent.name, localOnly, targetScope: opts.run?.targetScope ?? null, sandbox: opts.sandbox ?? null, delegation },
+    });
+  const tryLoad = (name: string) => {
+    try {
+      return loadAgent(name, workspace.path);
+    } catch {
+      return null;
+    }
+  };
+  const peers = (agent.delegates ?? []).map(tryLoad).filter((a): a is Agent => a !== null);
+  const delegate = agent.delegates?.length
+    ? [
+        delegateExtension({
+          agent,
+          ask: async (to, task, signal) => {
+            const problem = delegationProblem({ from: agent, to: tryLoad(to), toName: to, at: delegation, parentLocalOnly: localOnly });
+            if (problem) throw new SessionError("delegation_refused", problem);
+            return askChild(to, task, signal, `delegado por ${agent.name}`);
+          },
+        }),
+      ]
+    : [];
+  // /init drafts are reviewed once by the `context-reviewer` role, as a child run.
+  const review = (): Reviewer | null => {
+    let reviewer: Agent | null;
+    try {
+      reviewer = roleAgent("context-reviewer", workspace.path, workspace.config.roles, ["reviewer"]);
+    } catch (error) {
+      return { label: "context-reviewer", ask: async () => Promise.reject(error) };
+    }
+    if (!reviewer || reviewer.name === agent.name) return null;
+    const to = reviewer;
+    return {
+      label: `agente ${to.name}`,
+      ask: async (prompt, signal) => {
+        const problem = delegationProblem({ from: agent, to, toName: to.name, at: delegation, parentLocalOnly: localOnly, listed: false });
+        if (problem) throw new SessionError("delegation_refused", problem);
+        return askChild(to.name, prompt, signal, "revisión de /init");
+      },
+    };
   };
   const context = contextExtension({ exclude: workspace.config.exclude ?? [], review });
+  // Every final answer gets a procedural check (0 tokens): mixed scripts, cited files that do not exist.
+  let lastChecks: string[] = [];
+  const outputCheck: ExtensionFactory = (pi) => {
+    pi.on("agent_end", (event, ctx) => {
+      const msgs = event.messages as Array<{ role?: string; content?: unknown; stopReason?: string }>;
+      const final = [...msgs].reverse().find((m) => m.role === "assistant");
+      if (!final || final.stopReason === "error" || final.stopReason === "aborted") return;
+      const prompt = textOf([...msgs].reverse().find((m) => m.role === "user")?.content);
+      lastChecks = [...checkToolErrors(msgs), ...checkOutput(textOf(final.content), { cwd: workspace.path, prompt })];
+      if (currentRun) mergeRunMeta(db, currentRun, { outputChecks: lastChecks });
+      if (lastChecks.length && ctx.hasUI) ctx.ui.notify(`mimi: revisa la respuesta:\n- ${lastChecks.join("\n- ")}`, "warning");
+    });
+  };
   const rag = hasRag(workspace.path);
-  const extensions = [limits, ...middlewares, proposeSkillExtension(), context, ...(rag ? [ragExtension(workspace, localOnly, () => currentRun)] : []), createCodemodeExtension(), createToolSearchExtension(), mcpExtension(agent), redactLast];
+  const extensions = [limits, ...middlewares, proposeSkillExtension(), context, ...delegate, outputCheck, ...(rag ? [ragExtension(workspace, localOnly, () => currentRun)] : []), createCodemodeExtension(), createToolSearchExtension(), mcpExtension(agent), redactLast];
 
   const agentDir = getAgentDir();
   const trusted = await resolveTrust(workspace.path, agentDir, opts.askTrust);
@@ -248,6 +330,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
   }
 
   let stopRecording: (() => void) | null = null;
+  let currentSession: { messages: readonly unknown[] } | null = null;
 
   const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: trusted });
@@ -261,7 +344,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
         noExtensions: true,
         extensionFactories: extensions,
         skillsOverride: (base) => ({ ...base, skills: base.skills.filter((s) => s.filePath.startsWith(cwd + sep)) }),
-        appendSystemPromptOverride: (base) => [...base, agent.prompt, NOTES_INSTRUCTION].filter(Boolean),
+        appendSystemPromptOverride: (base) => [...base, agent.prompt, agentContract(agent, peers), NOTES_INSTRUCTION].filter(Boolean),
       },
     });
     const created = await createAgentSessionFromServices({
@@ -278,13 +361,17 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
           }
         : agent.tools
           ? // An allowlist would also switch off mimi's own tools and the ones MCP needs.
-            { tools: [...agent.tools, "propose_skill", "tool_search", "codemode", ...(rag ? ["search"] : [])] }
+            { tools: [...agent.tools, "propose_skill", "propose_context", "tool_search", "codemode", ...(agent.delegates?.length ? ["delegate"] : []), ...(rag ? ["search"] : [])] }
           : {}),
     });
 
     // One Pi session = one run: a replacement closes the previous run.
     stopRecording?.();
-    if (currentRun) finishRun(db, currentRun, { status: "done" });
+    if (currentRun) {
+      const previous = runOutcome(currentSession?.messages ?? [], { limitStop });
+      finishRun(db, currentRun, { status: previous.status, error: previous.error });
+    }
+    currentSession = created.session;
     currentRun = startRun(db, {
       workspaceId,
       source: opts.source,
@@ -297,7 +384,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
       input: "",
       parentRunId: opts.run?.parentRunId ?? null,
       targetScope: opts.run?.targetScope ?? null,
-      metaJson: JSON.stringify({ skipped: picked.skipped, trusted, sandbox: sandbox?.info ?? null, piSession: sessionManager.getSessionFile?.() ?? null, ...opts.run?.meta }),
+      metaJson: JSON.stringify({ skipped: picked.skipped, ...(localOnly ? { localOnlyFrom } : {}), ...(delegation.depth ? { delegation } : {}), ...(Object.keys(override).length ? { agentOverride: override } : {}), trusted, sandbox: sandbox?.info ?? null, piSession: sessionManager.getSessionFile?.() ?? null, ...opts.run?.meta }),
     });
     stopRecording = recordSession(db, currentRun, created.session, (p) => piToAccount.get(p) ?? p);
     return { ...created, services, diagnostics: services.diagnostics };
@@ -320,6 +407,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
       sandbox,
       runId: () => currentRun,
       limitStop: () => limitStop,
+      outputChecks: () => lastChecks,
       async close(status = "done", error) {
         if (closed) return;
         closed = true;
@@ -547,4 +635,114 @@ function mcpExtension(agent: Agent): ExtensionFactory {
       return { ...config, servers };
     },
   });
+}
+
+export type AskAgentOptions = {
+  cwd: string;
+  source: "cli" | "api";
+  agent: string;
+  task: string;
+  title?: string;
+  signal?: AbortSignal;
+  passphrase?: () => Promise<string>;
+  onApprovalRequest?: (request: ApprovalRow) => void;
+  approve?: (request: ApprovalRequest) => Promise<boolean>;
+  agentOverride?: OpenSessionOptions["agentOverride"];
+  /** A chain step: its own place in a delegation (steps follow each other, they do not nest). */
+  delegation?: Delegation;
+  /** For a run without a parent (a chain's first step). */
+  confirmLocalOnlyOff?: boolean;
+  meta?: Record<string, unknown>;
+  /** Called with the child's run id as soon as it exists (before the task runs). */
+  onStart?: (runId: string) => void;
+  /** The session that asks: the child is its child run and inherits from it. */
+  parent?: { runId: string; agent: string; localOnly: boolean; targetScope: string | null; sandbox: SandboxConfig | null; delegation: Delegation };
+};
+
+/**
+ * One task for one agent, start to finish, as its own run: the same routing as
+ * any session (chain, fallback, keys, limits, budget). Nobody can answer its
+ * approval prompts in a terminal, so those wait for the dashboard or are blocked.
+ */
+export async function askAgent(opts: AskAgentOptions): Promise<AgentAnswer> {
+  const parent = opts.parent;
+  const s = await openSession({
+    cwd: opts.cwd,
+    source: opts.source,
+    agent: opts.agent,
+    passphrase: opts.passphrase,
+    onApprovalRequest: opts.onApprovalRequest,
+    approve: opts.approve,
+    agentOverride: opts.agentOverride,
+    persistSessions: false,
+    sandbox: parent?.sandbox ?? null,
+    inheritLocalOnly: parent?.localOnly,
+    // The parent already passed the localOnly check; a cloud parent's children may be cloud too.
+    confirmLocalOnlyOff: parent ? !parent.localOnly : opts.confirmLocalOnlyOff,
+    delegation: opts.delegation ?? (parent ? { depth: parent.delegation.depth + 1, ancestry: [...parent.delegation.ancestry, opts.agent] } : undefined),
+    run: { title: opts.title ?? null, parentRunId: parent?.runId || null, targetScope: parent?.targetScope ?? null, meta: { ...(parent && !opts.meta?.chain ? { delegatedBy: parent.agent } : {}), ...opts.meta } },
+  });
+  opts.onStart?.(s.runId());
+  let cancelled = false;
+  const abort = () => {
+    cancelled = true;
+    void s.runtime.session.abort();
+  };
+  if (opts.signal?.aborted) abort();
+  opts.signal?.addEventListener("abort", abort, { once: true });
+  let outcome;
+  try {
+    if (!cancelled) await s.runtime.session.prompt(opts.task);
+    outcome = runOutcome(s.runtime.session.messages, { limitStop: s.limitStop(), cancelled });
+  } catch (error) {
+    outcome = { status: "failed" as const, error: error instanceof Error ? error.message : String(error), output: "" };
+  } finally {
+    opts.signal?.removeEventListener("abort", abort);
+  }
+  const runId = s.runId();
+  await s.close(outcome.status, outcome.error ?? undefined);
+  return { ...outcome, runId, agent: opts.agent, route: s.routingReason, localOnly: s.localOnly, checks: s.outputChecks() };
+}
+
+
+/**
+ * A chain as runs: each step through askAgent (its own routing), the step
+ * before as its parent, local-only carried forward.
+ */
+export async function runChain(opts: RunChainOptions): Promise<ChainResult> {
+  let reached = 0;
+  const result = await runChainWith({
+    note: (runId, fields) => mergeRunMeta(getHistory(), runId, fields),
+    ...opts,
+    onEvent: (e) => {
+      if (e.type === "step_end") reached = Math.max(reached, e.index + 1);
+      opts.onEvent?.(e);
+    },
+    run: ({ agent, task, title, agentOverride, parent, onStart }) =>
+      askAgent({
+        onStart,
+        cwd: opts.cwd,
+        source: opts.source,
+        agent,
+        task,
+        title,
+        signal: opts.signal,
+        passphrase: opts.passphrase,
+        onApprovalRequest: opts.onApprovalRequest,
+        approve: opts.approve,
+        agentOverride,
+        confirmLocalOnlyOff: opts.confirmLocalOnlyOff,
+        // Steps follow each other: each one may delegate as if the user had opened it.
+        delegation: { depth: 0, ancestry: [agent] },
+        meta: { chain: opts.chain.name },
+        parent: parent ? { runId: parent.runId, agent: parent.agent, localOnly: parent.localOnly, targetScope: null, sandbox: null, delegation: { depth: 0, ancestry: [parent.agent] } } : undefined,
+      }),
+  });
+  // The root run says how the whole chain ended: the dashboard stops waiting on it.
+  if (result.rootRunId) {
+    mergeRunMeta(getHistory(), result.rootRunId, {
+      chainEnd: { status: result.status, error: result.error, steps: reached, at: new Date().toISOString() },
+    });
+  }
+  return result;
 }

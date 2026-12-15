@@ -1,7 +1,8 @@
 import { mkdirSync, writeFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { AgentAnswer } from "../delegate";
+import { errorText } from "../outcome";
 import { Type } from "typebox";
 import { checkContext } from "./check";
 import { buildInventory, isExcluded, type Inventory } from "./inventory";
@@ -13,7 +14,26 @@ export const INIT_MAX_READS = 15;
 const TEMPLATES: Template[] = ["lab", "dev", "audio"];
 const TEMPLATE_LABEL: Record<Template, string> = { lab: "laboratorio", dev: "desarrollo", audio: "audio" };
 
-export type ReviewModel = { model: Model<Api>; label: string };
+/** The `context-reviewer` agent: `ask` runs it as a child run and returns its final answer. */
+export type Reviewer = { label: string; ask(prompt: string, signal?: AbortSignal): Promise<AgentAnswer> };
+
+/** The task given to the reviewer: the draft and the lines it cites, nothing else. */
+export function reviewPrompt(text: string, excerpts: string): string {
+  return [
+    "Revisa, como revisor escéptico, un documento de contexto (AGENTS.md) propuesto para este proyecto.",
+    "Compara cada afirmación con los fragmentos citados de sus archivos. Si un fragmento no basta, puedes abrir el archivo citado; no modifiques nada.",
+    "",
+    "Documento propuesto:",
+    "",
+    text,
+    "",
+    "Fragmentos citados:",
+    "",
+    excerpts || "(ninguno)",
+    "",
+    "Tu respuesta final: solo las afirmaciones falsas o no respaldadas, una por línea, con su cita y por qué. Si todo está respaldado, responde exactamente: OK",
+  ].join("\n");
+}
 
 /** Small, model-friendly view of the inventory: the prompt carries this, never the files. */
 export function inventoryBrief(inv: Inventory) {
@@ -92,7 +112,7 @@ export function citedExcerpts(ws: string, text: string, hidden: string[], maxCha
  * - A guard: excluded paths (config `exclude`) are never opened by file tools,
  *   and while drafting, sensitive files neither; the number of reads is capped.
  */
-export function contextExtension(opts: { exclude: string[]; review: () => ReviewModel | null }): ExtensionFactory {
+export function contextExtension(opts: { exclude: string[]; review: () => Reviewer | null }): ExtensionFactory {
   return (pi) => {
     let drafting: { inv: Inventory; template: Template | null; reads: number; reviewed: boolean } | null = null;
     let drafted: (() => void) | null = null;
@@ -190,45 +210,44 @@ export function contextExtension(opts: { exclude: string[]; review: () => Review
         "Propose the AI context of this folder (the text of AGENTS.md, or new sections for the existing context file). " +
         "mimi checks it (cited paths and lines exist, commands are declared, no secrets), gets it reviewed once by another model, and the user approves it. Use it at the end of /init.",
       parameters: Type.Object({ text: Type.String({ description: "Full markdown text, with `path:line` citations" }) }),
-      async execute(_id, params, _signal, _onUpdate, ctx) {
+      async execute(_id, params, signal, _onUpdate, ctx) {
         const reply = (t: string, isError = false) => ({ content: [{ type: "text" as const, text: t }], details: {}, ...(isError ? { isError } : {}) });
         const ws = ctx.cwd;
         const inv = drafting?.inv ?? buildInventory(ws);
         const check = checkContext(ws, params.text, inv);
         if (!check.ok) return reply(`La verificación encontró problemas. Corrígelos y vuelve a llamar a propose_context:\n- ${check.problems.join("\n- ")}`, true);
 
-        // One review by another model, on the draft and the lines it cites.
+        // One review by another agent (its own run and routing), on the draft and the lines it cites.
         let review: string | null = null;
         const reviewer = opts.review();
-        if (drafting && !drafting.reviewed && reviewer) {
-          drafting.reviewed = true;
-          const excerpts = citedExcerpts(ws, params.text, [...inv.sensitive, ...inv.personal]);
-          try {
-            const msg = await ctx.modelRegistry
-              .streamSimple(reviewer.model, {
-                systemPrompt: "Eres un revisor escéptico. Compruebas un documento de contexto de un proyecto contra fragmentos de sus archivos.",
-                messages: [
-                  {
-                    role: "user",
-                    content: `Documento propuesto:\n\n${params.text}\n\nFragmentos citados:\n\n${excerpts || "(ninguno)"}\n\nLista solo las afirmaciones falsas o no respaldadas por los fragmentos, una por línea, con su cita y por qué. Si todo está respaldado, responde exactamente: OK`,
-                    timestamp: Date.now(),
-                  },
-                ],
-              })
-              .result();
-            review = msg.content.map((c: any) => (c.type === "text" ? c.text : "")).join("").trim() || null;
-          } catch (error) {
-            review = `(no se pudo revisar con ${reviewer.label}: ${error instanceof Error ? error.message : error})`;
-          }
-          if (review && review !== "OK" && !review.startsWith("(no se pudo")) {
-            saveContextProposal(ws, { target: inv.loaded ?? "AGENTS.md", mode: inv.state === "context" ? "append" : "create", text: params.text, check, review });
-            return reply(`Revisión de ${reviewer.label}:\n${review}\n\nCorrige lo que sea cierto (comprueba en los archivos) y vuelve a llamar a propose_context con el texto final.`, true);
+        if (drafting && !drafting.reviewed) {
+          if (!reviewer) {
+            review = "(sin revisión: no hay agente para el rol context-reviewer; defínelo en roles de .mimi/config.json o crea el agente context-reviewer)";
+            if (ctx.hasUI) ctx.ui.notify(`mimi: ${review}`, "warning");
+          } else {
+            drafting.reviewed = true;
+            const excerpts = citedExcerpts(ws, params.text, [...inv.sensitive, ...inv.personal]);
+            try {
+              const answer = await reviewer.ask(reviewPrompt(params.text, excerpts), signal);
+              review = answer.status === "done" ? answer.output.trim() || null : `(no se pudo revisar con ${reviewer.label}: ${answer.error ?? answer.status}; run ${answer.runId})`;
+            } catch (error) {
+              review = `(no se pudo revisar con ${reviewer.label}: ${errorText(error)})`;
+            }
+            if (review?.startsWith("(no se pudo")) {
+              // A review that failed is not a review: say so instead of passing the draft as reviewed.
+              drafting.reviewed = false;
+              if (ctx.hasUI) ctx.ui.notify(`mimi: ${review}`, "warning");
+            } else if (review && review !== "OK") {
+              saveContextProposal(ws, { target: inv.loaded ?? "AGENTS.md", mode: inv.state === "context" ? "append" : "create", text: params.text, check, review });
+              return reply(`Revisión de ${reviewer.label}:\n${review}\n\nCorrige lo que sea cierto (comprueba en los archivos) y vuelve a llamar a propose_context con el texto final.`, true);
+            }
           }
         }
 
         const p = saveContextProposal(ws, { target: inv.loaded ?? "AGENTS.md", mode: inv.state === "context" ? "append" : "create", text: params.text, check, review: review ?? readContextProposal(ws)?.review ?? null });
         drafting = null;
-        const summary = `${check.citations} citas verificadas${check.notes.length ? `; avisos: ${check.notes.slice(0, 5).join("; ")}` : ""}`;
+        const reviewed = p.review && !p.review.startsWith("(") ? `; revisado por ${reviewer?.label ?? "otro agente"}` : `; ${p.review ?? "sin revisión"}`;
+        const summary = `${check.citations} citas verificadas${check.notes.length ? `; avisos: ${check.notes.slice(0, 5).join("; ")}` : ""}${reviewed}`;
         const what = p.mode === "append" ? `añadir secciones al final de ${p.target}` : `crear ${p.target}`;
         if (ctx.hasUI && (await ctx.ui.confirm(`¿Aprobar el contexto propuesto?`, `Se va a ${what}${p.template.some((f) => !f.exists) ? ` y escribir ${p.template.filter((f) => !f.exists).length} archivos de plantilla` : ""}.\n${summary}\nTexto en .mimi/context-proposal/context.md`))) {
           return reply(`Aprobado: ${approveContextProposal(ws).join(", ")}. ${summary}`);
