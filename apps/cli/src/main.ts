@@ -7,7 +7,9 @@ import {
   captureEnvKeys,
   ConfigError,
   createModelRuntime,
+  accountPauses,
   credentialProblem,
+  failureWhy,
   deliverKeys,
   finishRun,
   runOutcome,
@@ -396,10 +398,13 @@ async function account(sub?: string, name?: string) {
     const runtime = await createModelRuntime(accounts);
     const names = sub === "check" && name ? [need()] : Object.keys(accounts);
     if (sub === "check" && flags.ping) await deliverKeys(runtime, accounts, names, askPassphrase);
+    const pauses = accountPauses();
     for (const n of names) {
       const a = accounts[n];
       const problem = credentialProblem(a, runtime);
       let line = `${n.padEnd(18)} ${a.provider.padEnd(10)} ${a.auth.padEnd(24)} ${isLocalAccount(a) ? "local " : "      "}${a.paused ? "pausada " : ""}${problem ?? "credencial ok"}`;
+      const failed = pauses.why(n);
+      if (failed) line += `  (falló hace poco: ${failed})`;
       if (sub === "check" && flags.ping && !problem && !a.paused) line += `  ${await ping(runtime, n, a)}`;
       console.log(line);
     }
@@ -443,7 +448,7 @@ async function ping(runtime: Awaited<ReturnType<typeof createModelRuntime>>, nam
   const model = runtime.getModel(a.baseUrl ? name : a.provider, id);
   if (!model) return `modelo desconocido: ${id}`;
   const r = await runtime.completeSimple(model, { messages: [{ role: "user", content: "Responde solo: ok", timestamp: Date.now() }] });
-  return r.stopReason === "error" ? `error: ${(r.errorMessage ?? "").slice(0, 80)}` : "responde";
+  return r.stopReason === "error" ? `error: ${failureWhy(r.errorMessage)}` : "responde";
 }
 
 async function secret(sub?: string, name?: string) {

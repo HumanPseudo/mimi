@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { AccountsFile } from "@harness/shared";
 import { buildModelsJson, isLocalAccount, loadAccounts, takeEnvKeys } from "./accounts";
 import { agentWithModel, listAgents, loadAgent } from "./agents";
-import { Cooldown, pickRoute } from "./routing";
+import { Cooldown, failureWhy, fileCooldownStore, pickRoute } from "./routing";
 import { initIdentity, listSecrets, setSecret, Vault } from "./secrets";
 
 const home = mkdtempSync(join(tmpdir(), "mimi-home-"));
@@ -55,9 +55,30 @@ describe("routing", () => {
     cooldown.set("nvidia-personal", "429 Too Many Requests");
     const r = pick();
     expect(r.ok && r.route.account).toBe("ollama");
-    expect(r.skipped).toEqual([{ ref: chain[0], why: "429 Too Many Requests" }]);
+    expect(r.skipped).toEqual([{ ref: chain[0], why: expect.stringMatching(/^429 Too Many Requests; en pausa hasta las \d\d:\d\d$/) }]);
     t = 1000;
     expect(pick().ok && (pick() as { route: { account: string } }).route.account).toBe("nvidia-personal");
+  });
+
+  test("a pause saved to the store holds for another session (another Cooldown, another process)", () => {
+    let t = 0;
+    const file = join(mkdtempSync(join(tmpdir(), "mimi-cool-")), "cooldown.json");
+    new Cooldown(1000, () => t, fileCooldownStore(file)).set("claude", "límite de peticiones de la cuenta (429)");
+    const other = new Cooldown(1000, () => t, fileCooldownStore(file));
+    expect(other.why("claude")).toStartWith("límite de peticiones de la cuenta (429); en pausa hasta las ");
+    expect(other.why("ollama")).toBeNull();
+    t = 1000;
+    expect(other.why("claude")).toBeNull();
+    writeFileSync(file, "{roto");
+    expect(new Cooldown(1000, () => t, fileCooldownStore(file)).why("claude")).toBeNull();
+  });
+
+  test("provider failures in a few words", () => {
+    expect(failureWhy('429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit."}}')).toBe("límite de peticiones de la cuenta (429)");
+    expect(failureWhy("529 overloaded_error")).toBe("el proveedor está sobrecargado (529)");
+    expect(failureWhy("503 Service Unavailable")).toBe("el proveedor falló (503)");
+    expect(failureWhy("Connection error.: Unable to connect")).toBe("no se pudo conectar");
+    expect(failureWhy("algo raro")).toBe("algo raro");
   });
 
   test("remap cannot jump to another provider", () => {

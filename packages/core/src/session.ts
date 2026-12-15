@@ -39,7 +39,7 @@ import { citation, hasRag, indexWorkspace, loadRagConfig, ragStale, searchWorksp
 import { Type } from "typebox";
 import { mimiHome } from "./files";
 import { finishRun, lastRunWasLocalOnly, logSecretAccess, mergeRunMeta, openHistory, recordSession, registerWorkspace, reopenRun, startRun, textOf, type History } from "./history";
-import { Cooldown, pickRoute, shortError, type Route } from "./routing";
+import { Cooldown, failureWhy, fileCooldownStore, pickRoute, type Route } from "./routing";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { accountOverLimit, workspaceOverBudget } from "./usage";
 import { eq } from "drizzle-orm";
@@ -174,7 +174,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
   const modelRuntime = await createModelRuntime(accounts);
   const chain = chainOf(agent);
   const down = await unreachableLocalAccounts(accounts, chain, workspace.config.accounts);
-  const cooldown = new Cooldown();
+  const cooldown = accountPauses();
   const routeWith = (cool: boolean) =>
     pickRoute({
       chain,
@@ -233,7 +233,7 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
     route(request) {
       const failed = request.failed;
       const failedAccount = failed && piToAccount.get(failed.model.provider);
-      if (failedAccount && isRetryableAssistantError(failed.message)) cooldown.set(failedAccount, shortError(failed.message.errorMessage));
+      if (failedAccount && isRetryableAssistantError(failed.message)) cooldown.set(failedAccount, failureWhy(failed.message.errorMessage));
       const current = failed?.model ?? request.previous?.model;
       const next = route();
       const model = next.ok ? modelRuntime.getModel(next.route.piProvider, next.route.modelId) : undefined;
@@ -494,9 +494,17 @@ export async function catalogProviders() {
   return [...count].map(([id, models]) => ({ id, models })).sort((a, b) => a.id.localeCompare(b.id));
 }
 
+/** Accounts that just failed with 429/5xx, paused for every session and process (~/.mimi/cooldown.json). */
+export const accountPauses = () => new Cooldown(undefined, undefined, fileCooldownStore(join(mimiHome(), "cooldown.json")));
+
 /** Why an account's credential is unavailable, or null. Never reads a secret. */
 export function credentialProblem(account: Account, modelRuntime: ModelRuntime): string | null {
   const { kind, ref } = authParts(account);
+  // Pi's own endpoint for the provider is in the cloud: it wants a key, and "none" sends a placeholder (401).
+  if (kind === "none" && !account.baseUrl) {
+    const endpoint = modelRuntime.getAllModels(account.provider)[0]?.baseUrl;
+    if (endpoint && !isLocalAccount({ ...account, baseUrl: endpoint })) return `${account.provider} está en la nube y pide una clave: guárdala con mimi secret set y usa auth secret:<nombre>`;
+  }
   if (kind === "env" && !envKeys.has(ref)) return `falta la variable ${ref}`;
   if (kind === "secret" && !hasSecret(ref)) return `no existe el secreto ${ref}`;
   if (kind === "pi-login" && !modelRuntime.hasConfiguredAuth(account.provider)) return `sin login de Pi para ${account.provider}`;
