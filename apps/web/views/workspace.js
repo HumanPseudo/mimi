@@ -9,11 +9,12 @@ const WS_TABS = {
   "agents-md": { label: "AGENTS.md", kind: "agents-md", help: "Instrucciones del proyecto. Las escribes tú; Pi las carga en cada sesión." },
   notes: { label: ".mimi/notes.md", kind: "notes", help: "Lo que anota el agente. Selecciona un trozo y promuévelo a AGENTS.md." },
   mcp: { label: ".pi/mcp.json", kind: "mcp", template: '{\n  "mcpServers": {}\n}\n', help: 'Servidores MCP del proyecto. Sin "exposure", mimi los usa en "deferred" (el modelo los busca con tool_search).' },
+  "mcp-global": { label: "MCP globales", kind: "mcp", scope: "global", template: '{\n  "mcpServers": {}\n}\n', help: '~/.pi/agent/mcp.json: servidores MCP de todas las carpetas (y de pi). El campo mcp: de un agente limita cuáles ve. En .pi/mcp.json puedes apagar uno en esta carpeta con { "enabled": false }.' },
 };
 
 export async function workspaceScreen({ tab = "config", render }) {
   const t = WS_TABS[tab] ?? WS_TABS.config;
-  const editor = fileEditor({ kind: t.kind, workspace: state.workspace }, { template: t.template ?? "", onLeave });
+  const editor = fileEditor(t.scope === "global" ? { kind: t.kind, scope: "global" } : { kind: t.kind, workspace: state.workspace }, { template: t.template ?? "", onLeave });
   const extra = h("div", { class: "row" });
 
   if (t.kind === "notes") {

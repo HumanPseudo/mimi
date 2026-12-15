@@ -79,7 +79,7 @@ function fileRef(q: Record<string, unknown>): ConfigFileRef {
   if (!CONFIG_FILE_KINDS.includes(kind)) throw new HttpError(400, "kind_invalid");
   const scope = q.scope === "global" ? "global" : "workspace";
   const named = kind === "agent" || kind === "chain" || kind === "skill";
-  const needsWorkspace = kind !== "accounts" && !(named && scope === "global");
+  const needsWorkspace = kind !== "accounts" && !((named || kind === "mcp") && scope === "global");
   const name = typeof q.name === "string" && q.name ? q.name : undefined;
   if (named && !NameSchema.safeParse(name).success) throw new HttpError(400, "name_invalid");
   return { kind, scope, name, workspace: needsWorkspace ? workspaceOf(q.workspace).path : undefined };

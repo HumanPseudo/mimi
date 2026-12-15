@@ -43,6 +43,23 @@ describe("config files", () => {
     await expect(writeConfigFile({ kind: "agent", name: "../etc" , workspace: ws}, "x", null)).rejects.toThrow();
   });
 
+  test("the global mcp.json is Pi's, validated as Pi's agent dir", async () => {
+    const before = process.env.PI_CODING_AGENT_DIR;
+    const agentDir = mkdtempSync(join(tmpdir(), "mimi-cfg-pi-"));
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    try {
+      const ref: ConfigFileRef = { kind: "mcp", scope: "global" };
+      await expect(writeConfigFile(ref, '{ "mcpServers": { "x": { "enabled": false } } }', null)).rejects.toBeInstanceOf(ConfigInvalidError);
+      const { hash } = await writeConfigFile(ref, '{ "mcpServers": { "reaper": { "command": "true" } } }', null);
+      expect(readFileSync(join(agentDir, "mcp.json"), "utf8")).toContain("reaper");
+      await writeConfigFile(ref, '{ "mcpServers": {} }', hash);
+      expect(listConfigVersions(ref)).toHaveLength(1);
+    } finally {
+      if (before === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = before;
+    }
+  });
+
   test("deleting an agent keeps it as a version", async () => {
     const ref: ConfigFileRef = { kind: "agent", scope: "workspace", workspace: ws, name: "rev" };
     const { hash } = await writeConfigFile(ref, "---\ndescription: revisor\n---\nRevisa.\n", null);

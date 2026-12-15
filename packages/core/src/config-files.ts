@@ -24,7 +24,7 @@ export type ConfigFileRef = {
   workspace?: string;
   /** Agent name, or a skill's folder name. */
   name?: string;
-  /** Agents: ~/.mimi/agents or .mimi/agents. Chains: ~/.mimi/chains or .mimi/chains. Skills: ~/.mimi/steps or .pi/skills. */
+  /** Agents: ~/.mimi/agents or .mimi/agents. Chains: ~/.mimi/chains or .mimi/chains. Skills: ~/.mimi/steps or .pi/skills. MCP: ~/.pi/agent/mcp.json or .pi/mcp.json. */
   scope?: "global" | "workspace";
 };
 
@@ -76,6 +76,8 @@ function locate(ref: ConfigFileRef): { path: string; root: string; historyDir: s
     case "notes":
       return { ...ws(), path: join(ws().root, ".mimi", "notes.md") };
     case "mcp":
+      // Global: Pi's own file, the servers of every folder (history kept in ~/.mimi/.history).
+      if (ref.scope === "global") return { root: getAgentDir(), historyDir: join(mimiHome(), ".history", "pi-agent"), path: join(getAgentDir(), "mcp.json") };
       return { ...ws(), path: join(ws().root, ".pi", "mcp.json") };
     case "rag":
       return { ...ws(), path: join(ws().root, ".mimi", "rag.json") };
@@ -136,13 +138,15 @@ async function validate(kind: ConfigFileKind, content: string, path: string) {
     if (fm.name !== undefined && !NameSchema.safeParse(fm.name).success) throw new ConfigInvalidError("name: minúsculas, números y guiones");
   } else if (kind === "mcp") {
     parseJson(content);
-    // Pi's own loader, on a copy: overrides of global servers resolve against the real global mcp.json.
+    // Pi's own loader, on a copy. A project file: overrides of global servers
+    // resolve against the real global mcp.json. The global file: as Pi's agent dir.
     const tmp = mkdtempSync(join(tmpdir(), "mimi-mcp-"));
+    const global = path === join(getAgentDir(), "mcp.json");
     try {
-      const file = join(tmp, ".pi", "mcp.json");
-      mkdirSync(join(tmp, ".pi"));
+      const file = global ? join(tmp, "mcp.json") : join(tmp, ".pi", "mcp.json");
+      if (!global) mkdirSync(join(tmp, ".pi"));
       writeFileSync(file, content);
-      const errors = loadMcpConfig({ agentDir: getAgentDir(), cwd: tmp, projectTrusted: true }).errors.filter((e) => e.startsWith(file));
+      const errors = loadMcpConfig({ agentDir: global ? tmp : getAgentDir(), cwd: tmp, projectTrusted: !global }).errors.filter((e) => e.startsWith(file));
       if (errors.length) throw new ConfigInvalidError(errors.map((e) => e.slice(file.length + 2)).join("; "));
     } finally {
       rmSync(tmp, { recursive: true, force: true });
