@@ -3,13 +3,14 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { dirname, join, normalize, sep } from "node:path";
 import { parseFrontmatter, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { NameSchema } from "@harness/shared";
-import { mimiHome } from "./files";
+import { NameSchema, WorkspaceConfigSchema } from "@harness/shared";
+import { mimiHome, readJsonFile } from "./files";
+import { listLibrary } from "./skill-library";
 import { finishRun, registerWorkspace, startRun, type History } from "./history";
 import { redactText } from "./redact";
 import type { Workspace } from "./workspace";
 
-export type Skill = { name: string; description: string; dir: string; run?: string; scope: "workspace" | "steps" };
+export type Skill = { name: string; description: string; dir: string; run?: string; scope: "workspace" | "steps" | "library" };
 
 // Pi's skill format (SKILL.md). `metadata.run` names the script mimi runs
 // without a model: `mimi run <skill> [args]`.
@@ -35,6 +36,17 @@ export function listSkills(ws: string): Skill[] {
     for (const d of readdirSync(dir)) {
       const skill = readSkill(join(dir, d), scope);
       if (skill && !out.has(skill.name)) out.set(skill.name, skill);
+    }
+  }
+  // The library's skills this folder enabled (.mimi/config.json `skills`).
+  // By the skill's name, not its folder: they can differ in a hand-made skill.
+  const enabled = readJsonFile(join(ws, ".mimi", "config.json"), WorkspaceConfigSchema, {}).skills ?? [];
+  if (enabled.length) {
+    const library = new Map(listLibrary().map((s) => [s.name, s]));
+    for (const name of enabled) {
+      const lib = library.get(name);
+      const skill = lib && readSkill(lib.dir, "library");
+      if (skill && !out.has(name)) out.set(name, skill);
     }
   }
   return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));

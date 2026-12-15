@@ -9,6 +9,7 @@ export * from "./workspace";
 export * from "./middleware";
 export * from "./redact";
 export * from "./skills";
+export * from "./skill-library";
 export * from "./config-files";
 export * from "./usage";
 export * from "./approvals";

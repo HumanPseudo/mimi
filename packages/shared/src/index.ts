@@ -163,6 +163,8 @@ export const WorkspaceConfigSchema = z
      */
     exclude: z.array(z.string().min(1)).optional(),
     lab: LabConfigSchema.optional(),
+    /** Skills of the library (~/.mimi/skills) this folder uses, besides its own .pi/skills. */
+    skills: z.array(NameSchema).optional(),
   })
   .strict();
 

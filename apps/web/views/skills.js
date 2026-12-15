@@ -37,8 +37,9 @@ export async function skillsScreen({ scope, folder, render }) {
       }
     };
     return h("tr", {},
-      h("td", {}, h("a", { href: `#/skills/${s.scope === "steps" ? "global" : "workspace"}/${s.folder}` }, h("strong", {}, s.name))),
-      h("td", {}, h("span", { class: `badge ${s.scope === "steps" ? "" : "soft"}` }, s.scope === "steps" ? "~/.mimi/steps" : ".pi/skills")),
+      // Library skills are shared by every folder: `mimi skill enable|disable`, not edited from one workspace.
+      h("td", {}, s.scope === "library" ? h("strong", {}, s.name) : h("a", { href: `#/skills/${s.scope === "steps" ? "global" : "workspace"}/${s.folder}` }, h("strong", {}, s.name))),
+      h("td", {}, h("span", { class: `badge ${s.scope === "steps" ? "" : "soft"}` }, s.scope === "steps" ? "~/.mimi/steps" : s.scope === "library" ? "~/.mimi/skills" : ".pi/skills")),
       h("td", { class: "muted" }, s.description || "—"),
       h("td", {},
         s.run

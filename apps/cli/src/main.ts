@@ -33,6 +33,11 @@ import {
   approveProposal,
   rejectProposal,
   runSkill,
+  importSkills,
+  listLibrary,
+  libraryDir,
+  enableSkills,
+  disableSkills,
   loadWorkspace,
   registerWorkspace,
   getBudget,
@@ -85,6 +90,9 @@ const HELP = `mimi: agentes por carpeta
   mimi migrate <harness.db>                 pasa la configuración antigua a ~/.mimi (no sobrescribe)
   mimi run <skill> [args…]                  ejecuta el script de una skill sin modelo (0 tokens)
   mimi skill list | approve <n> | reject <n>  skills y propuestas del agente
+  mimi skill import                         copia a ~/.mimi/skills las skills de Claude, OpenCode y ~/.agents
+  mimi skill library                        la biblioteca; ● = activa en esta carpeta
+  mimi skill enable | disable <n>…          activa o quita skills de la biblioteca en esta carpeta
   mimi usage [--month AAAA-MM]              gasto del mes por cuenta y por workspace, frente a límites
   mimi budget [--usd <n>] [--tokens <n>] [--clear]  presupuesto mensual de esta carpeta
   mimi index [--full]                       indexa las fuentes de .mimi/rag.json (solo lo que cambió)
@@ -170,7 +178,7 @@ async function main() {
   if (cmd === "runs") return runs();
   if (cmd === "account") return account(sub, name);
   if (cmd === "secret") return secret(sub, name);
-  if (cmd === "skill") return skill(sub, name);
+  if (cmd === "skill") return skill(sub, name, positionals.slice(2));
   if (cmd === "usage") return usage();
   if (cmd === "budget") return budget();
   if (cmd === "index") return index();
@@ -276,7 +284,24 @@ async function run(name: string, args: string[]) {
   process.exit(exitCode);
 }
 
-function skill(sub?: string, name?: string) {
+async function skill(sub?: string, name?: string, names: string[] = []) {
+  if (sub === "import") {
+    const r = importSkills();
+    console.log(`Biblioteca ${libraryDir()}: ${r.added.length} nuevas, ${r.kept.length} ya estaban (no se sobrescriben).`);
+    if (r.added.length) console.log(`  nuevas: ${r.added.join(", ")}`);
+    if (r.skipped.length) console.log(`  sin nombre válido o sin description: ${r.skipped.join(", ")}`);
+    return;
+  }
+  if (sub === "library") {
+    const on = new Set(loadWorkspace(cwd).config.skills ?? []);
+    for (const s of listLibrary()) console.log(`${on.has(s.name) ? "●" : " "} ${s.name.padEnd(28)} ${s.description.slice(0, 70)}`);
+    return;
+  }
+  if (sub === "enable" || sub === "disable") {
+    if (!names.length) fail(`uso: mimi skill ${sub} <nombre>…`);
+    const now = await (sub === "enable" ? enableSkills(cwd, names) : disableSkills(cwd, names));
+    return console.log(`Skills de la biblioteca activas aquí: ${now.join(", ") || "ninguna"}`);
+  }
   if (!sub || sub === "list") {
     for (const s of listSkills(cwd)) console.log(`${s.name.padEnd(20)} ${s.scope.padEnd(9)} ${s.run ? `mimi run ${s.name}` : "(sin script)".padEnd(9)}  ${s.description.slice(0, 60)}`);
     for (const s of listProposals(cwd)) console.log(`${s.name.padEnd(20)} propuesta mimi skill approve ${s.name}  ${s.description.slice(0, 50)}`);

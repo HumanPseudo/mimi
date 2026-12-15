@@ -197,7 +197,7 @@ export const openapi = {
       put: { summary: "Write or rotate a secret", tags: ["config"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { value: { type: "string" } } } } } }, responses: { 200: ok("Saved"), 409: error("Run `mimi secret init` first", ["identity_missing"]) } },
       delete: { summary: "Remove a secret", tags: ["config"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }], responses: { 200: ok("Removed") } },
     },
-    "/skills": { get: { summary: "Skills (.pi/skills, ~/.mimi/steps) and the agent's pending proposals", tags: ["skills"], parameters: [workspaceQuery(true)], responses: { 200: ok("Skills") } } },
+    "/skills": { get: { summary: "Skills (.pi/skills, ~/.mimi/steps, enabled library skills of ~/.mimi/skills) and the agent's pending proposals", tags: ["skills"], parameters: [workspaceQuery(true)], responses: { 200: ok("Skills") } } },
     "/skills/{name}/run": {
       post: { summary: "Run a skill's script with no model; 202 with runId, output through /runs/{id}/events", tags: ["skills"], parameters: [{ name: "name", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { workspace: { type: "string" }, args: { type: "array", items: { type: "string" } } } } } } }, responses: { 202: ok("Started") } },
     },

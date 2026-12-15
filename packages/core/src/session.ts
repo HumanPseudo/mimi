@@ -33,6 +33,7 @@ import { runChainWith, type ChainResult, type RunChainOptions } from "./chains";
 import { awaitApproval, type ApprovalRow } from "./approvals";
 import { DEFAULT_MIDDLEWARES, resolveMiddlewares, type ApprovalRequest } from "./middleware";
 import { addSecretValue } from "./redact";
+import { enabledLibrarySkills } from "./skill-library";
 import { proposeSkillExtension } from "./skills";
 import { contextExtension, type Reviewer } from "./context/extension";
 import { citation, hasRag, indexWorkspace, loadRagConfig, ragStale, searchWorkspace, type EmbedAccess } from "./rag";
@@ -366,10 +367,16 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
       settingsManager,
       modelRuntime,
       resourceLoaderOptions: {
-        // The user's personal Pi extensions and global skills stay out of mimi.
+        // The user's personal Pi extensions and global skills stay out of mimi;
+        // the library's skills come in only when the folder enables them.
         noExtensions: true,
         extensionFactories: extensions,
-        skillsOverride: (base) => ({ ...base, skills: base.skills.filter((s) => s.filePath.startsWith(cwd + sep)) }),
+        skillsOverride: (base) => {
+          const own = base.skills.filter((s) => s.filePath.startsWith(cwd + sep));
+          const names = new Set(own.map((s) => s.name));
+          const library = enabledLibrarySkills(workspace.config.skills);
+          return { skills: [...own, ...library.skills.filter((s) => !names.has(s.name))], diagnostics: [...base.diagnostics, ...library.diagnostics] };
+        },
         appendSystemPromptOverride: (base) => [...base, agent.prompt, agentContract(agent, peers), NOTES_INSTRUCTION].filter(Boolean),
       },
     });
