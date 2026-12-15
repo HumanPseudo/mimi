@@ -105,3 +105,15 @@ describe("index and search", () => {
     }
   });
 });
+
+describe("input passages fit the model", () => {
+  test("only what fits a share of the context window, at least the first one", async () => {
+    const { fitPassages } = await import("../session");
+    const p = ["a".repeat(4000), "b".repeat(4000), "c".repeat(4000)];
+    expect(fitPassages(p, undefined)).toHaveLength(3);
+    expect(fitPassages(p, 16384)).toHaveLength(2); // 0.2 × 16384 × 3 ≈ 9830 characters
+    const one = fitPassages(p, 2000); // 1200 characters: the first one, cut
+    expect(one).toHaveLength(1);
+    expect(one[0].length).toBe(1201);
+  });
+});

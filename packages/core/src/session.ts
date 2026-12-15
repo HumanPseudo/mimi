@@ -535,6 +535,27 @@ export function embedAccess(passphrase?: () => Promise<string>): EmbedAccess {
 }
 
 /** The `search` tool over the folder's index (.mimi/rag.json). */
+// Input passages may take this share of the model's context (≈3 characters a token):
+// a 16k local model with 8 long passages had no room left for its own tool results.
+const RAG_CONTEXT_SHARE = 0.2;
+const CHARS_PER_TOKEN = 3;
+
+/** The passages, best first, that fit the share of the context window; always the first one, cut if needed. */
+export function fitPassages(passages: string[], contextWindow: number | undefined): string[] {
+  if (!contextWindow) return passages;
+  let room = Math.floor(contextWindow * RAG_CONTEXT_SHARE * CHARS_PER_TOKEN);
+  const kept: string[] = [];
+  for (const p of passages) {
+    if (p.length > room) {
+      if (!kept.length) kept.push(`${p.slice(0, room)}…`);
+      break;
+    }
+    kept.push(p);
+    room -= p.length;
+  }
+  return kept;
+}
+
 function ragExtension(workspace: Workspace, localOnly: boolean, runId: () => string): ExtensionFactory {
   return (pi) => {
     // Input RAG: fresh index, then the prompt's passages go in before the run starts.
@@ -552,13 +573,17 @@ function ragExtension(workspace: Workspace, localOnly: boolean, runId: () => str
       try {
         const r = await searchWorkspace({ history: getHistory(), workspace, query: event.prompt, localOnly, access: embedAccess(), runId: runId() || null });
         if (!r.hits.length) return;
+        const passages = r.hits.map((h, i) => `[${i + 1}] ${citation(h)}\n${h.text}`);
+        const kept = fitPassages(passages, ctx.model?.contextWindow);
+        const left = passages.length - kept.length;
         return {
           message: {
             customType: "mimi-rag",
             display: false,
             content:
               "Pasajes de los documentos de este proyecto que pueden servir para la petición (búsqueda automática; cítalos como (archivo, p. N) si los usas, e ignóralos si no vienen al caso):\n\n" +
-              r.hits.map((h, i) => `[${i + 1}] ${citation(h)}\n${h.text}`).join("\n\n---\n\n"),
+              kept.join("\n\n---\n\n") +
+              (left ? `\n\n(${left} pasaje(s) más no caben en el contexto de este modelo: pídelos con la herramienta search si hacen falta.)` : ""),
           },
         };
       } catch {
