@@ -122,6 +122,7 @@ offers to encrypt the keys it finds in the environment or the `.env` beside it.
 ├── agents/<name>.md       # global agents
 ├── middlewares/<name>.ts  # your own middlewares
 ├── steps/<name>/SKILL.md  # global skills for `mimi run`
+├── skills/<name>/         # skill library: a folder uses only the ones it enables
 ├── sessions/              # Pi session files (CLI and dashboard chats, so they can continue)
 └── mimi.db                # history (runs, messages, tool calls, usage, secret access)
 
@@ -130,7 +131,7 @@ offers to encrypt the keys it finds in the environment or the `.env` beside it.
 ├── .pi/mcp.json           # MCP servers (loaded only if you trust the folder)
 ├── .pi/skills/<name>/     # SKILL.md (+ scripts): Pi loads them; `mimi run` runs them
 └── .mimi/
-    ├── config.json        # { "agent": "dev", "localOnly": true, "accounts": { "nvidia": "nvidia-u" } }
+    ├── config.json        # { "agent": "dev", "localOnly": true, "accounts": { "nvidia": "nvidia-u" }, "skills": ["wrangler"] }
     ├── agents/<name>.md   # replaces the global agent of the same name
     ├── proposals/<name>/  # skills the agent proposed, waiting for `mimi skill approve`
     └── notes.md           # the agent's notes; promote what is useful to AGENTS.md
@@ -285,6 +286,23 @@ metadata:
 `propose_skill` tool: in the TUI you approve on the spot; elsewhere the
 proposal waits in `.mimi/proposals/` for `mimi skill approve <name>`.
 
+### Library
+
+`~/.mimi/skills/` keeps one copy of every skill for all folders. A folder
+uses only the ones it enables: they are listed in `skills` of its
+`.mimi/config.json` and nothing is copied, so the rest never reach its
+prompt. A skill of the folder's own `.pi/skills` with the same name wins.
+
+```sh
+mimi skill import                 # copies the skills of ~/.claude/skills, ~/.config/opencode/skills and ~/.agents/skills
+mimi skill library                # the library; ● = enabled in this folder
+mimi skill enable wrangler cf-cli # or: disable
+```
+
+`import` resolves symlinks and never overwrites a skill already in the
+library, so you can edit your copy and import again. Skills of Claude Code
+plugins are left out: they depend on Claude Code's own tools.
+
 ## Middlewares
 
 Listed in `.mimi/config.json` or the agent (`"middlewares": [...]`, in order;
@@ -392,7 +410,8 @@ so the agent sees them without calling `search`. Without either, run
 A folder with project resources (`.pi/mcp.json`, settings, skills) is asked
 about once and remembered in Pi's own `~/.pi/agent/trust.json`, shared with
 `pi`. Without a terminal nothing is asked or saved: the folder stays untrusted.
-Your personal Pi extensions and global skills never load in mimi.
+Your personal Pi extensions and global skills never load in mimi; library
+skills load only in the folders that enable them.
 
 ## Dashboard and API
 

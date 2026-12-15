@@ -279,7 +279,9 @@ when routing, with "almacén de secretos bloqueado" in the skip reasons of the
 ## Skills
 
 - `GET /skills?workspace=` → `skills` (with `folder`, `run`, `scope`) and the
-  agent's pending `proposals`.
+  agent's pending `proposals`. `scope` is `workspace` (`.pi/skills`), `steps`
+  (`~/.mimi/steps`) or `library` (`~/.mimi/skills`, enabled in the folder's
+  `.mimi/config.json` `skills`; not editable through `/config`).
 - `POST /skills/:name/run` `{ workspace, args: [] }`: runs the script with no
   model, like `mimi run`; 202 `{ runId }`, output through the events.
 - `POST /proposals/:name/approve` or `/reject` `{ workspace }`.
