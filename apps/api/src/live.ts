@@ -1,4 +1,4 @@
-import { embedAccess, finishRun, getHistory, indexWorkspace, redactDeep, redactText, reopenRun, runSkill, textOf, type ApprovalRow, type OpenSession, type Workspace } from "@harness/core";
+import { embedAccess, finishRun, runOutcome, getHistory, indexWorkspace, redactDeep, redactText, reopenRun, runSkill, textOf, type ApprovalRow, type OpenSession, type Workspace } from "@harness/core";
 
 /**
  * Runs that are still in this process: a chat whose Pi session stays open for
@@ -75,15 +75,11 @@ export function startChat(s: OpenSession): LiveRun & { send(input: string): Prom
       let error: string | undefined;
       try {
         await s.runtime.session.prompt(input);
-        const last = s.runtime.session.messages.at(-1) as { role?: string; stopReason?: string; errorMessage?: string } | undefined;
-        if (s.limitStop()) {
-          status = "failed";
-          error = s.limitStop()!;
-        } else if (cancelled || last?.stopReason === "aborted") status = "cancelled";
-        else if (last?.role === "assistant" && last.stopReason === "error") {
-          status = "failed";
-          error = last.errorMessage;
-        }
+        const o = runOutcome(s.runtime.session.messages, { limitStop: s.limitStop(), cancelled });
+        status = o.status;
+        error = o.error ?? undefined;
+        const checks = s.outputChecks();
+        if (checks.length) emit(run, { type: "checks", items: checks });
       } catch (e) {
         status = "failed";
         error = e instanceof Error ? e.message : String(e);

@@ -6,6 +6,7 @@ import { captureEnvKeys, expireStaleApprovals, ConfigConflictError, ConfigError,
 import { closeAll } from "./live";
 import { configRoute, HttpError } from "./routes/config";
 import { runsRoute } from "./routes/runs";
+import { chainsRoute } from "./routes/chains";
 import { openapi, swaggerHtml } from "./openapi";
 
 // Credentials leave the environment before any session spawns a process.
@@ -77,6 +78,7 @@ app.onError((err, c) => {
 // Live chats and scripts end as cancelled, not running forever.
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => void closeAll().finally(() => process.exit(signal === "SIGINT" ? 130 : 143)));
+app.route("/chains", chainsRoute);
 }
 
 const parsedPort = Number.parseInt(process.env.PORT ?? "7777", 10);
