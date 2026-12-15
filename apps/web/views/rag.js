@@ -1,6 +1,6 @@
 import { h } from "../lib/dom.js";
 import { api, qs } from "../lib/api.js";
-import { fmtDate } from "../lib/ui.js";
+import { when } from "../lib/ui.js";
 import { fileEditor } from "../lib/editor.js";
 import { state, onLeave } from "../lib/state.js";
 
@@ -32,7 +32,7 @@ export async function ragScreen({ render }) {
             stat("Archivos", st.files),
             stat("Fragmentos", st.chunks),
             stat("Con embedding", `${st.embedded}${st.embed ? ` (${st.embed})` : ""}`),
-            stat("Indexado", fmtDate(st.indexedAt)),
+            stat("Indexado", when(st.indexedAt)),
           ),
           st.failed.length
             ? h("details", { class: "detail-block" },
@@ -70,7 +70,6 @@ export async function ragScreen({ render }) {
   render(
     h("div", { class: "page-head" },
       h("div", { class: "page-head-main" },
-        h("p", { class: "eyebrow" }, "Conocimiento"),
         h("h2", {}, "Documentos"),
         h("p", { class: "muted" }, "El agente busca aquí con la herramienta search y cita archivo y página. Indexar solo procesa lo que cambió."),
       ),
@@ -91,9 +90,10 @@ export async function ragScreen({ render }) {
           results,
         )
       : "",
-    h("section", { class: "section" },
-      h("h3", { class: "section-title" }, "Configuración RAG"),
-      h("p", { class: "muted" }, h("code", {}, ".mimi/rag.json")),
+    // Without a config the file is the only way in, so it starts open.
+    h("details", { class: "section panel detail-block", open: !r.configured },
+      h("summary", {}, r.configured ? "Editar el archivo a mano" : "Crear la configuración"),
+      h("p", { class: "muted small" }, h("code", {}, ".mimi/rag.json"), ": qué archivos entran, cómo se trocean y cómo se busca."),
       fileEditor({ kind: "rag", workspace: state.workspace }, { template: RAG_TEMPLATE, onSaved: () => setTimeout(() => location.reload(), 300), onLeave }).el,
     ),
   );

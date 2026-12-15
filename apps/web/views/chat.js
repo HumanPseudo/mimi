@@ -6,15 +6,39 @@ import { vaultBox } from "../lib/components.js";
 import { onLeave, state } from "../lib/state.js";
 
 export async function chatScreen({ runId, render }) {
-  const agents = await api("GET", `/agents?${qs({ workspace: state.workspace })}`).catch(() => ({ agents: [] }));
+  const [agents, config] = await Promise.all([
+    api("GET", `/agents?${qs({ workspace: state.workspace })}`).catch(() => ({ agents: [] })),
+    api("GET", `/files?${qs({ kind: "workspace-config", workspace: state.workspace })}`).catch(() => ({ content: "" })),
+  ]);
+  // The agent a run gets without choosing one: the workspace's, else "default" (as the API does).
+  const defaultAgent = (() => {
+    try {
+      return JSON.parse(config.content || "{}").agent ?? "default";
+    } catch {
+      return "default";
+    }
+  })();
   const agentSel = h(
     "select",
     { "aria-label": "Agente", class: "chat-agent-select" },
-    h("option", { value: "" }, "agente por defecto"),
-    ...agents.agents.map((a) => h("option", { value: a.name }, `${a.name}${a.model ? ` · ${a.model}` : ""}`)),
+    h("option", { value: "" }, `${defaultAgent} (el del workspace)`),
+    ...agents.agents.filter((a) => a.name !== defaultAgent).map((a) => h("option", { value: a.name }, a.name)),
   );
+  // Before the first message: who answers, what it does and with which model.
+  const intro = h("div", { class: "chat-intro" });
+  const showIntro = () => {
+    const a = agents.agents.find((x) => x.name === (agentSel.value || defaultAgent));
+    intro.replaceChildren(
+      h("p", { class: "chat-intro-name" }, a?.name ?? defaultAgent),
+      h("p", {}, a?.description ?? "Sin descripción: añádela en Agentes."),
+      a?.model
+        ? h("p", { class: "muted" }, "Responde con ", h("span", { class: "mono" }, a.model), a.fallback?.length ? `; si falla, ${a.fallback.join(", ")}` : "", ".")
+        : h("p", { class: "error" }, "Este agente no tiene modelo. ", h("a", { href: `#/agents/${a?.scope ?? "global"}/${a?.name ?? defaultAgent}` }, "Elegir uno")),
+    );
+  };
+  agentSel.addEventListener("change", showIntro);
   const list = h("div", { class: "chat-log", "aria-live": "off", "aria-label": "Mensajes" });
-  const input = h("textarea", { rows: 3, placeholder: "Escribe un mensaje… (Ctrl+Enter envía)", "aria-label": "Mensaje", class: "chat-input" });
+  const input = h("textarea", { rows: 3, placeholder: "Escribe un mensaje", "aria-label": "Mensaje", class: "chat-input" });
   const send = h("button", { type: "button", class: "primary" }, "Enviar");
   const cancel = h("button", { type: "button", class: "danger", disabled: true }, "Detener");
   const info = h("div", { class: "muted chat-status", "aria-live": "polite" });
@@ -102,18 +126,17 @@ export async function chatScreen({ runId, render }) {
 
   send.onclick = () => start();
   cancel.onclick = () => api("POST", `/runs/${runId}/cancel`).catch((e) => (info.textContent = e.message));
+  // Enter sends, as in any chat; Shift+Enter adds a line.
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !busy) start();
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    if (!busy) start();
   });
 
   const head = h(
     "div",
     { class: "page-head" },
-    h("div", { class: "page-head-main" },
-      h("p", { class: "eyebrow" }, "Conversación"),
-      h("h2", {}, "Chat"),
-      h("p", { class: "muted" }, "Habla con el agente en el workspace activo. El historial queda guardado."),
-    ),
+    h("div", { class: "page-head-main" }, h("h2", {}, "Chat")),
     h("div", { class: "row page-actions" },
       runId ? h("span", { class: "muted mono run-id" }, runId) : agentSel,
       h("button", { type: "button", class: "ghost", onclick: () => (location.hash = "#/chat") }, "Nuevo chat"),
@@ -124,15 +147,18 @@ export async function chatScreen({ runId, render }) {
   const shell = h("div", { class: "chat-shell panel" },
     list,
     h("div", { class: "chat-compose" },
-      h("label", { class: "field-label", htmlFor: "chat-input" }, "Mensaje"),
       input,
-      h("div", { class: "row chat-compose-actions" }, send, cancel, h("span", { class: "muted compose-hint" }, "Ctrl+Enter para enviar")),
+      h("div", { class: "row chat-compose-actions" }, send, cancel, h("span", { class: "muted compose-hint" }, "Enter envía; Shift+Enter añade una línea")),
       info,
     ),
   );
   input.id = "chat-input";
 
   render(head, shell);
+  if (!runId) {
+    showIntro();
+    list.append(intro);
+  }
 
   if (runId) {
     const r = await api("GET", `/runs/${runId}`);

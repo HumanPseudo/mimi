@@ -1,5 +1,6 @@
 import { h } from "../lib/dom.js";
 import { api, qs } from "../lib/api.js";
+import { newItemForm, pickList } from "../lib/components.js";
 import { approvalCard, confirmButton, fmtDate, short, statusEl } from "../lib/ui.js";
 import { fileEditor } from "../lib/editor.js";
 import { onLeave, state } from "../lib/state.js";
@@ -29,7 +30,7 @@ function every(ms, fn) {
 /** One paused step: its answer, who gets it next, and the four decisions. */
 export function pauseCard(p, onDecided) {
   const msg = h("span", { "aria-live": "polite" });
-  const answer = h("textarea", { class: "code", rows: Math.min(24, Math.max(8, p.output.split("\n").length + 1)), spellcheck: "false", "aria-label": `Respuesta de ${p.agent}` });
+  const answer = h("textarea", { class: "code", rows: Math.min(24, Math.max(4, p.output.split("\n").length + 1)), spellcheck: "false", "aria-label": `Respuesta de ${p.agent}` });
   answer.value = p.output;
   answer.readOnly = true;
   const feedback = h("textarea", { rows: 3, placeholder: "Qué debe cambiar (el agente rehace el paso con esto)", "aria-label": "Cambios que pides" });
@@ -176,63 +177,38 @@ const safeJson = (s) => {
 };
 
 export async function chainsScreen({ render, scope, name }) {
-  const r = await api("GET", `/chains?${qs({ workspace: state.workspace })}`);
-  const newName = h("input", { placeholder: "nombre", size: 14, "aria-label": "Nombre de la nueva cadena" });
-  const newScope = h("select", { "aria-label": "Ámbito de la nueva cadena" },
-    h("option", { value: "global" }, "global (~/.mimi)"),
-    h("option", { value: "workspace" }, "este workspace"),
-  );
+  const [r, ag] = await Promise.all([
+    api("GET", `/chains?${qs({ workspace: state.workspace })}`),
+    api("GET", `/agents?${qs({ workspace: state.workspace })}`).catch(() => ({ agents: [] })),
+  ]);
   const pauses = pausesPanel();
   every(3000, pauses.refresh);
 
-  const side = h("aside", { class: "side-panel panel" },
-    h("div", { class: "side-panel-head" },
-      h("h3", { class: "side-title" }, "Cadenas"),
-      h("p", { class: "muted small" }, "Agentes en orden: cada uno recibe la respuesta del anterior."),
-    ),
-    // Files that do not parse are listed too, so they can be opened and fixed in the editor.
-    r.chains.length || r.invalid?.length
-      ? h("ul", { class: "list nav-list" },
-          [...r.chains, ...(r.invalid ?? [])].map((c) =>
-            h("li", {},
-              h("a", { href: `#/chains/${c.scope}/${c.name}`, class: `nav-list-link ${c.name === name && c.scope === scope ? "active" : ""}`, title: c.error ?? c.shape },
-                h("span", { class: "nav-list-name" }, c.name),
-                c.error ? h("span", { class: "badge bad" }, "no válida") : "",
-                c.missing?.length ? h("span", { class: "badge bad", title: `Faltan: ${c.missing.join(", ")}` }, "!") : "",
-                h("span", { class: `badge ${c.scope === "global" ? "" : "soft"}` }, c.scope === "global" ? "global" : "ws"),
-              ),
-            ),
-          ),
-        )
-      : h("p", { class: "muted small" }, "Sin cadenas. Crea las de partida con ", h("code", {}, "mimi agents seed"), " o una nueva aquí."),
-    h("div", { class: "side-panel-section" },
-      h("h4", { class: "subsection-title" }, "Nueva cadena"),
-      h("div", { class: "stack" },
-        newName,
-        newScope,
-        h("button", { type: "button", class: "ghost", onclick: () => newName.value && (location.hash = `#/chains/${newScope.value}/${newName.value.trim().toLowerCase()}`) }, "Crear"),
-      ),
-      h("p", { class: "muted small" }, "Una del workspace sustituye entera a la global del mismo nombre."),
-    ),
-  );
-
+  // Files that do not parse are listed too, so they can be opened and fixed in the editor.
+  const items = [...r.chains, ...(r.invalid ?? [])].map((c) => ({
+    key: `${c.scope}/${c.name}`,
+    href: `#/chains/${c.scope}/${c.name}`,
+    name: c.name,
+    scope: c.scope,
+    about: c.error ? `No se puede leer: ${c.error}` : c.description,
+    detail: c.shape,
+    flags: c.error ? [["no válida", "bad"]] : c.missing?.length ? [[`faltan ${c.missing.join(", ")}`, "bad"]] : [],
+  }));
   const head = (title, sub) =>
     h("div", { class: "page-head" },
-      h("div", { class: "page-head-main" },
-        h("p", { class: "eyebrow" }, "Configuración"),
-        h("h2", {}, title),
-        h("p", { class: "muted" }, sub),
-      ),
+      h("div", { class: "page-head-main" }, h("h2", {}, title), sub ? h("p", { class: "muted" }, sub) : ""),
+      h("div", { class: "row page-actions" }, newItemForm({ label: "cadena", summary: "Nueva cadena", base: "#/chains", defaultScope: "global" })),
     );
 
   if (!name) {
     render(
-      head("Cadenas de agentes", "Planifica con un modelo, prepara con otro y ejecuta con un tercero, revisando entre pasos."),
+      head("Cadenas", "Agentes en orden: cada uno recibe la respuesta del anterior. Una del workspace sustituye a la global del mismo nombre."),
       pauses.el,
-      h("div", { class: "cols" }, side, h("div", { class: "panel empty-select" }, h("p", { class: "muted" }, "Elige una cadena de la lista o crea una nueva."))),
+      items.length ? pickList(items, { wide: true }) : h("p", { class: "muted" }, "Sin cadenas. Crea una, o las de partida con mimi agents seed."),
     );
     return;
   }
+  const side = h("aside", { class: "side-panel" }, h("a", { class: "side-back", href: "#/chains" }, "Todas las cadenas"), pickList(items, { active: `${scope}/${name}` }));
 
   const chain = r.chains.find((c) => c.name === name && c.scope === scope);
   const broken = (r.invalid ?? []).find((c) => c.name === name && c.scope === scope);
@@ -272,18 +248,23 @@ export async function chainsScreen({ render, scope, name }) {
     }
   };
 
+  // The steps in order, each with the model it runs on: the chain's for that step, else the agent's.
   const steps = chain
-    ? h("ol", { class: "chain-steps" },
-        chain.steps.map((s) =>
-          h("li", {},
-            h("a", { href: `#/agents/global/${s.agent}` }, h("strong", {}, s.agent)),
-            s.next ? h("span", { class: "muted" }, ` → elige entre ${s.next.join(", ")}`) : "",
-            s.model ? h("span", { class: "badge soft mono" }, s.model) : "",
-            s.localOnly ? h("span", { class: "badge" }, "localOnly") : "",
-            s.pause ? h("span", { class: "badge warn" }, "pausa para revisar") : "",
-            chain.missing.includes(s.agent) ? h("span", { class: "badge bad" }, "no existe") : "",
-          ),
-        ),
+    ? h("ol", { class: "pipeline" },
+        chain.steps.map((s) => {
+          const a = ag.agents.find((x) => x.name === s.agent);
+          return h("li", { class: "pipeline-step" },
+            h("div", { class: "pipeline-main" },
+              a ? h("a", { class: "pipeline-agent", href: `#/agents/${a.scope}/${s.agent}` }, s.agent) : h("span", { class: "pipeline-agent error" }, `${s.agent} (no existe)`),
+              h("span", { class: "mono small muted" }, s.model ?? a?.model ?? "sin modelo", s.model ? " (solo en esta cadena)" : ""),
+              s.next ? h("span", { class: "small" }, `Elige quién sigue: ${s.next.join(", ")}`) : "",
+            ),
+            h("div", { class: "pipeline-flags" },
+              s.localOnly ? h("span", { class: "badge" }, "solo local") : "",
+              s.pause ? h("span", { class: "badge warn" }, "pausa para revisar") : "",
+            ),
+          );
+        }),
       )
     : broken
       ? h("p", { class: "error" }, `El archivo no es válido: ${broken.error}. Corrígelo abajo y guarda.`)

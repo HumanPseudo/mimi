@@ -14,7 +14,7 @@ function spendCell(a) {
     meter(s.costUsd, a.limits?.monthlyUsd, money),
     a.limits?.monthlyTokens != null
       ? meter(s.tokens, a.limits.monthlyTokens, tokens)
-      : h("div", { class: "muted small" }, `${tokens(s.tokens)} tokens · ${s.requests} respuestas${s.errors ? ` · ${s.errors} errores` : ""}`),
+      : h("div", { class: "muted small" }, `${tokens(s.tokens)} tokens · ${s.requests} ${s.requests === 1 ? "respuesta" : "respuestas"}${s.errors ? ` · ${s.errors} ${s.errors === 1 ? "error" : "errores"}` : ""}`),
   );
 }
 
@@ -42,7 +42,6 @@ export async function startScreen({ render, route }) {
   render(
     h("div", { class: "page-head" },
       h("div", { class: "page-head-main" },
-        h("p", { class: "eyebrow" }, "Configuración inicial"),
         h("h2", {}, "Empezar"),
         h("p", { class: "muted lead" }, "Configura lo esencial una vez. Luego abre ", h("code", {}, "mimi"), " en cualquier carpeta y trabaja desde el chat."),
       ),
@@ -136,16 +135,15 @@ export async function accountsScreen({ render }) {
   render(
     h("div", { class: "page-head" },
       h("div", { class: "page-head-main" },
-        h("p", { class: "eyebrow" }, "Configuración"),
         h("h2", {}, "Cuentas"),
-        h("p", { class: "muted" }, "Gestiona proveedores, credenciales y estado de cada cuenta."),
+        h("p", { class: "muted" }, "Dónde corre cada modelo y con qué credencial."),
       ),
     ),
     h("section", { class: "section" }, h("h3", { class: "section-title" }, "Cuentas configuradas"), table),
     h("section", { class: "section panel" }, h("h3", { class: "section-title" }, "Añadir cuenta"), await accountForm(() => { editor.load(); loadTable(); })),
-    h("section", { class: "section" },
-      h("h3", { class: "section-title" }, "Archivo de cuentas"),
-      h("p", { class: "muted" }, h("code", {}, "~/.mimi/accounts.json"), " · Sin secretos: ", h("code", {}, '"auth"'), " es ", h("code", {}, "secret:<nombre>"), ", ", h("code", {}, "env:<VARIABLE>"), ", ", h("code", {}, "pi-login"), " o ", h("code", {}, "none"), "."),
+    h("details", { class: "section panel detail-block" },
+      h("summary", {}, "Editar el archivo a mano"),
+      h("p", { class: "muted small" }, h("code", {}, "~/.mimi/accounts.json"), ". Sin secretos: ", h("code", {}, '"auth"'), " es ", h("code", {}, "secret:<nombre>"), ", ", h("code", {}, "env:<VARIABLE>"), ", ", h("code", {}, "pi-login"), " o ", h("code", {}, "none"), "."),
       editor.el,
     ),
   );
@@ -158,7 +156,6 @@ export async function secretsScreen({ render, route }) {
     render(
       h("div", { class: "page-head" },
         h("div", { class: "page-head-main" },
-          h("p", { class: "eyebrow" }, "Seguridad"),
           h("h2", {}, "Secretos"),
           h("p", { class: "muted" }, "Crea la frase de paso para guardar secretos cifrados localmente."),
         ),
@@ -186,7 +183,6 @@ export async function secretsScreen({ render, route }) {
   render(
     h("div", { class: "page-head" },
       h("div", { class: "page-head-main" },
-        h("p", { class: "eyebrow" }, "Seguridad"),
         h("h2", {}, "Secretos"),
         h("p", { class: "muted" }, "Cifrados con age post-cuántico en ", h("code", {}, "~/.mimi/secrets/"), ". Se pueden escribir, rotar y quitar; nunca leer."),
       ),
@@ -245,13 +241,11 @@ export async function usageScreen({ ym, render }) {
   render(
     h("div", { class: "page-head" },
       h("div", { class: "page-head-main" },
-        h("p", { class: "eyebrow" }, "Control"),
         h("h2", {}, "Gasto"),
-        h("p", { class: "muted" }, "Seguimiento de coste y tokens por cuenta y por workspace."),
+        h("p", { class: "muted" }, "Coste y tokens del mes, por cuenta y por workspace. Las cuentas gratuitas o de suscripción pueden mostrar $0."),
       ),
       h("div", { class: "row page-actions" }, monthInput, h("span", { class: "badge" }, `Total: ${money(total.cost)} · ${tokens(total.tokens)} tokens`)),
     ),
-    h("p", { class: "muted" }, "El coste sale del catálogo de Pi o del campo cost de los modelos de la cuenta; las cuentas gratuitas o de suscripción pueden mostrar $0 o un coste equivalente. Superar un límite de cuenta pasa al siguiente modelo de la cadena; agotar el presupuesto de un workspace detiene sus runs."),
     h("section", { class: "section" },
       h("h3", { class: "section-title" }, "Por cuenta"),
       h("div", { class: "panel table-wrap" },
@@ -262,7 +256,7 @@ export async function usageScreen({ ym, render }) {
               h("td", {}, h("strong", {}, a.name), " ", a.paused ? h("span", { class: "badge warn" }, "en pausa") : "", a.known ? "" : h("span", { class: "badge" }, "ya no existe")),
               h("td", {}, meter(a.spend.costUsd, a.limits?.monthlyUsd, money)),
               h("td", {}, meter(a.spend.tokens, a.limits?.monthlyTokens, tokens)),
-              h("td", {}, `${a.spend.requests}${a.spend.errors ? ` (${a.spend.errors} errores)` : ""}`),
+              h("td", {}, `${a.spend.requests}${a.spend.errors ? ` (${a.spend.errors} ${a.spend.errors === 1 ? "error" : "errores"})` : ""}`),
             ),
           )),
         ),

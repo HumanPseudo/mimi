@@ -70,11 +70,29 @@ export async function modelPicker({ name, scope, current, onSaved, workspace }) 
   const modelId = `model-${name}-${Math.random().toString(36).slice(2, 7)}`;
   const fbId = `fallback-${name}-${Math.random().toString(36).slice(2, 7)}`;
   const model = h("select", { id: modelId }, h("option", { value: "" }, "elige un modelo…"), options((ref) => ref === current?.model));
-  const fallback = h(
-    "select",
-    { id: fbId, multiple: true, size: 4, title: "Ctrl+clic para elegir varios, en orden de preferencia" },
-    options((ref) => (current?.fallback ?? []).includes(ref)),
-  );
+  // Fallback is an ordered list: the first one is tried first, so order is the whole point.
+  const chosen = [...(current?.fallback ?? [])];
+  const label = (ref) => r.models.find((m) => m.ref === ref)?.name ?? ref;
+  const fbList = h("ol", { class: "fallback-list" });
+  const add = h("select", { id: fbId }, h("option", { value: "" }, "añadir un modelo de respaldo…"), options(() => false));
+  const drawFallback = () => {
+    fbList.replaceChildren(
+      ...chosen.map((ref, i) =>
+        h("li", {},
+          h("span", { class: "fallback-name" }, label(ref), h("span", { class: "mono muted small" }, ref)),
+          h("button", { type: "button", class: "ghost small-btn", disabled: i === 0, "aria-label": `Subir ${ref}`, onclick: () => (chosen.splice(i - 1, 0, ...chosen.splice(i, 1)), drawFallback()) }, "Subir"),
+          h("button", { type: "button", class: "ghost small-btn", "aria-label": `Quitar ${ref}`, onclick: () => (chosen.splice(i, 1), drawFallback()) }, "Quitar"),
+        ),
+      ),
+    );
+    fbList.hidden = !chosen.length;
+  };
+  add.addEventListener("change", () => {
+    if (add.value && !chosen.includes(add.value)) chosen.push(add.value);
+    add.value = "";
+    drawFallback();
+  });
+  drawFallback();
   const msg = h("span", { "aria-live": "polite" });
   const save = async () => {
     if (!model.value) {
@@ -83,7 +101,7 @@ export async function modelPicker({ name, scope, current, onSaved, workspace }) 
       return;
     }
     try {
-      const fb = [...fallback.selectedOptions].map((o) => o.value).filter((v) => v !== model.value);
+      const fb = chosen.filter((v) => v !== model.value);
       const ws = typeof workspace === 'function' ? workspace() : workspace;
       await api("PUT", `/agents/${name}/model`, { scope, workspace: ws, model: model.value, fallback: fb });
       msg.className = "ok";
@@ -97,8 +115,13 @@ export async function modelPicker({ name, scope, current, onSaved, workspace }) 
   return h(
     "div",
     { class: "panel model-picker" },
-    h("div", { class: "field" }, h("label", { htmlFor: modelId, class: "field-label" }, "Modelo"), model),
-    h("div", { class: "field" }, h("label", { htmlFor: fbId, class: "field-label" }, "Si falla (fallback)"), fallback, h("p", { class: "muted field-hint" }, "Opcional: los siguientes de la cadena (429, caída, límite). Ctrl+clic para elegir varios.")),
+    h("div", { class: "field" }, h("label", { htmlFor: modelId, class: "field-label" }, "Principal"), model),
+    h("div", { class: "field" },
+      h("label", { htmlFor: fbId, class: "field-label" }, "Si falla, probar en este orden"),
+      fbList,
+      add,
+      h("p", { class: "muted field-hint" }, "Opcional. Se usan cuando el modelo principal da error, está caído o pasa su límite."),
+    ),
     h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: save }, "Guardar"), msg),
   );
 }
@@ -152,5 +175,45 @@ export async function accountForm(onDone) {
     h("div", { class: "row" }, name, provider, key, h("button", { type: "button", class: "primary", onclick: add }, "Añadir"), msg),
     customRow,
     h("p", { class: "muted" }, "La key se guarda cifrada como secreto con el nombre de la cuenta; nunca se vuelve a mostrar."),
+  );
+}
+
+/**
+ * A list to pick an item from (agents, chains): name, scope and one line about
+ * each. `wide` when nothing is open (it is the page), compact beside an open one.
+ */
+export function pickList(items, { active, wide = false }) {
+  return h("ul", { class: `pick-list ${wide ? "wide" : ""}` },
+    items.map((it) =>
+      h("li", {},
+        h("a", { href: it.href, class: `pick-item ${it.key === active ? "active" : ""}`, "aria-current": it.key === active ? "page" : null },
+          h("span", { class: "pick-head" },
+            h("span", { class: "pick-name" }, it.name),
+            ...(it.flags ?? []).map(([text, cls]) => h("span", { class: `badge ${cls ?? ""}` }, text)),
+            h("span", { class: "pick-scope" }, it.scope === "global" ? "global" : "workspace"),
+          ),
+          it.about ? h("span", { class: "pick-about" }, it.about) : "",
+          wide && it.detail ? h("span", { class: "pick-detail mono" }, it.detail) : "",
+        ),
+      ),
+    ),
+  );
+}
+
+/** "Nuevo …": a name and where it lives; opens the editor of a file that does not exist yet. */
+export function newItemForm({ label, summary = `Nuevo ${label}`, base, defaultScope = "workspace" }) {
+  const name = h("input", { placeholder: "nombre", size: 16, "aria-label": `Nombre de ${label}`, pattern: "[a-z0-9-]+" });
+  const scope = h("select", { "aria-label": "Dónde se guarda" },
+    h("option", { value: "workspace", selected: defaultScope === "workspace" }, "en este workspace"),
+    h("option", { value: "global", selected: defaultScope === "global" }, "global, para todos"),
+  );
+  const go = () => {
+    const n = name.value.trim().toLowerCase();
+    if (n) location.hash = `${base}/${scope.value}/${n}`;
+  };
+  name.addEventListener("keydown", (e) => e.key === "Enter" && go());
+  return h("details", { class: "new-item" },
+    h("summary", { class: "btn-link" }, summary),
+    h("div", { class: "new-item-form" }, name, scope, h("button", { type: "button", class: "primary", onclick: go }, "Crear")),
   );
 }
