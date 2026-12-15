@@ -347,6 +347,14 @@ With a single model, or nothing else left, the retry stays on the same model
 with Pi's backoff (`retry` in Pi's settings). Choosing a model by hand with
 `/model` turns this off for the session.
 
+A model that does not answer is a failure too. When the chain has a cloud
+model, a request that has not started answering after `modelTimeoutSec`
+(`.mimi/config.json`, default 120) fails without the SDK's own retries, so
+the retry goes to the next model (`nvidia: no respondió a tiempo; en pausa
+hasta las 11:29 → ollama/llama3.1`) instead of waiting on Pi's five minutes
+per attempt. `0` keeps Pi's default; chains of only local models keep it
+always, since a CPU model can take long to start.
+
 ## Spend, limits and budgets
 
 Every model response records its tokens and cost (from Pi's catalog, or the
