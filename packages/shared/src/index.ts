@@ -163,6 +163,12 @@ export const WorkspaceConfigSchema = z
      */
     exclude: z.array(z.string().min(1)).optional(),
     lab: LabConfigSchema.optional(),
+    /**
+     * Seconds a cloud model may take to start answering before the request fails
+     * and the agent's chain moves to its next model. 0: Pi's default (5 min, with
+     * the SDK's own retries). Default 120.
+     */
+    modelTimeoutSec: z.number().int().min(0).max(3600).optional(),
     /** Skills of the library (~/.mimi/skills) this folder uses, besides its own .pi/skills. */
     skills: z.array(NameSchema).optional(),
   })

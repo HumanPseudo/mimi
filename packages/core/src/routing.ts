@@ -118,6 +118,8 @@ export function failureWhy(message: string | undefined): string {
   if (/\b529\b|overloaded/i.test(m)) return "el proveedor está sobrecargado (529)";
   const status = /\b(5\d\d)\b/.exec(m)?.[1];
   if (status) return `el proveedor falló (${status})`;
+  // The SDK's "Request timed out." after modelTimeoutSec: the model did not start answering.
+  if (/request timed out/i.test(m)) return "no respondió a tiempo";
   if (/connection|network|ECONN|fetch failed|timed? ?out/i.test(m)) return "no se pudo conectar";
   return shortError(m);
 }

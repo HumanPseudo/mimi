@@ -138,6 +138,24 @@ export function savedSession(run: { status: string; metaJson: string | null }): 
   return sessionFileOk(meta.piSession) ? meta.piSession : null;
 }
 
+export const DEFAULT_MODEL_TIMEOUT_SEC = 120;
+
+/**
+ * The request timeout for a session, or null for Pi's default. A cloud model
+ * that does not start answering in time fails with a retryable timeout, so the
+ * virtual model routes the retry to the chain's next model (and pauses the
+ * account) instead of waiting on Pi's 5 minutes times the SDK's own retries.
+ * Chains of only local models keep Pi's default: a CPU model can take long to start.
+ */
+export function stallTimeoutMs(chain: string[], accounts: AccountsFile, sec = DEFAULT_MODEL_TIMEOUT_SEC): number | null {
+  if (sec === 0) return null;
+  const cloud = chain.some((ref) => {
+    const account = accounts[ref.slice(0, ref.indexOf("/"))];
+    return account && !isLocalAccount(account);
+  });
+  return cloud ? sec * 1000 : null;
+}
+
 function chainOf(agent: Agent) {
   return [...(agent.model ? [agent.model] : []), ...(agent.fallback ?? [])];
 }
@@ -361,6 +379,13 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
 
   const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: trusted });
+    const timeout = stallTimeoutMs(chain, accounts, workspace.config.modelTimeoutSec);
+    if (timeout) {
+      // On this instance only: the user's Pi settings file is never written, and
+      // Pi's reloads (which rebuild its settings and drop applyOverrides) keep it.
+      const providerRetry = settingsManager.getProviderRetrySettings.bind(settingsManager);
+      settingsManager.getProviderRetrySettings = () => ({ ...providerRetry(), timeoutMs: timeout, maxRetries: 0 });
+    }
     const services = await createAgentSessionServices({
       cwd,
       agentDir,
