@@ -319,8 +319,12 @@ The agent runs as a Pi virtual model, `mimi/<agent>`, so the chain is walked
 again for every request, not only when the session opens. When a request fails
 with a rate limit, a server error or a dropped connection, Pi retries it, and
 the retry goes to the next model of the chain. The account that failed is set
-aside for five minutes and then tried again. The switch is noted in
-`routingReason` (`nvidia: 429 … → ollama/llama3.1`) and shown in the TUI.
+aside for five minutes, for every session and process (`~/.mimi/cooldown.json`:
+a new chat, the CLI or the API do not hit the same 429 again), and then tried
+again; `mimi account check` shows it. The switch is noted in `routingReason`
+(`claude: límite de peticiones de la cuenta (429); en pausa hasta las 02:15 →
+ollama/llama3.1`) and shown in the TUI. A `pi-login` account uses the same login
+and limits as `pi` itself: what you use in `pi` counts against them too.
 With a single model, or nothing else left, the retry stays on the same model
 with Pi's backoff (`retry` in Pi's settings). Choosing a model by hand with
 `/model` turns this off for the session.

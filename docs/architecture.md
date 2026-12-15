@@ -30,7 +30,8 @@ and the API:
    The agent is registered as a Pi virtual model (`mimi/<agent>`) whose
    `route()` walks the chain again for every request: an account over its
    limit, or one that failed with 429/5xx/network on Pi's automatic retry
-   (then set aside for five minutes), hands over to the next model mid-run,
+   (then set aside for five minutes in `~/.mimi/cooldown.json`, shared by every
+   session and process), hands over to the next model mid-run,
    noted in `routingReason`. Before each turn, the workspace budget is checked.
 5. Hand Pi the keys in memory. A `secret:` account unlocks the vault once, with
    the passphrase.
