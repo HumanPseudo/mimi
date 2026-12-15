@@ -221,11 +221,14 @@ step, `--no-pause` never; without a terminal, a chain that pauses stops there.
 Each decision is kept in the step's run (`metaJson.review`).
 
 A step can also set `fallback`, `delegates`, its own `task` (`{{input}}`,
-`{{previous}}`, `{{previous_agent}}`) and `next: [dev, devops]`: the step picks
-who follows (its answer ends with `Siguiente: <agente>`), so `planner` can plan
-and hand the work to whoever it needs. Every step is a run whose parent is the
-step before (one tree in the history), with its own routing; after a local-only
-step, the next steps are local-only too.
+`{{previous}}`, `{{previous_agent}}`, `{{previous_run}}`), `sandbox: true` (its
+bash runs in the workspace's lab microVM, see below) and `next: [dev, devops]`:
+the step picks who follows (its answer ends with `Siguiente: <agente>`), so
+`planner` can plan and hand the work to whoever it needs. Every step is a run
+whose parent is the step before (one tree in the history), with its own
+routing; after a local-only step, the next steps are local-only too, unless you
+reviewed that step at a pause and continued or edited it: what you read and let
+through is the only thing that leaves local-only.
 
 ```sh
 mimi chains                          # the chains and their shape
@@ -233,6 +236,26 @@ mimi chain ciber "audita 10.0.0.5"   # steps on stderr as they end, the last ans
 mimi agents seed [--update]          # starting agents and chains (planner, preparer, executor,
                                      # reviewer, dev, devops, writer; ciber, dev, auto)
 ```
+
+## Lab
+
+For systems you own or are authorized in writing to test. Laboratorio in the
+dashboard declares once per workspace the scope (who authorized what), the only
+hosts the microVM may reach (each named in the scope) and the microVM (image,
+CPUs, memory, time), as `lab` in `.mimi/config.json`; and launches the `lab`
+chain inside them:
+
+1. `executor` (local) works in a Matchlock microVM on a copy of the folder,
+   without `exclude`d, sensitive or personal files, `.git` or `.mimi`; you
+   approve each bash. Nothing it changes reaches the host, except the regular
+   files it leaves in `evidencias/`, which come back to `evidencias/<run>/`.
+2. `reviewer` (local) checks those files against its claims and the scope, and
+   pauses: you continue, edit, ask for changes or cancel.
+3. `writer` (cloud) gets only what you let through.
+
+Every run records the scope; the screen warns when the scope or hosts changed
+since the last launch (`.mimi/` is writable by agents). The `lab` template of
+`/init` writes the chain, or the screen does. More in `docs/pentest-lab.md`.
 
 `seed` never overwrites without `--update`, which rewrites prompt, tools and
 contract but keeps each agent's model, fallback, MCP servers and middlewares (the

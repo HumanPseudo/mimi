@@ -167,7 +167,28 @@ A step with `pause` waits for a decision (an hour, then the chain is cancelled):
 `{ action: "continue" | "cancel" | "edit", output? | "redo", feedback? }` decides.
 
 Errors: `chain_not_found` (404),
-`chain_invalid`, `agent_not_found` with the missing agents (422).
+`chain_invalid`, `agent_not_found` with the missing agents (422). A chain with a
+`sandbox` step fails with `lab_required` here: it runs from the lab.
+
+## Lab
+
+`GET /lab?workspace=`: `lab` (the `lab` of `.mimi/config.json`, or null),
+`problems` (why it cannot launch, in words), `share` (`files`, `bytes`, `left`
+out as sensitive or personal, `truncated`), `chain` (`shape`, `missing`,
+`sandboxed` agents) or `chainError`, `environment` (`matchlock` path, `kvm`,
+`image` found, or null when it could not be checked), `lastLaunch` (`runId`,
+`at`, `targetScope`, `allowHosts`) and `changedSinceLastLaunch`.
+
+`POST /lab/chain` `{ workspace }`: writes `.mimi/chains/lab.md` (201; 409
+`chain_exists`).
+
+`POST /lab/runs` `{ workspace, input, pauses?, confirmLocalOnlyOff? }`: runs the
+`lab` chain with the declared scope on every step and the microVM on its
+`sandbox` steps; `202 { rootRunId }`, then as `POST /chains/:name/runs`. The
+root run's `metaJson.labLaunch` keeps the scope and hosts it used; a sandboxed
+run's `metaJson.evidence` lists the files that came back (`dir`, `files`).
+Errors: `lab_invalid` with `detail` (422), `chain_not_found` (404),
+`agent_not_found` (422).
 
 ## Configuration files
 
