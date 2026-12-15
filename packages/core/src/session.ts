@@ -139,6 +139,8 @@ export function savedSession(run: { status: string; metaJson: string | null }): 
 }
 
 export const DEFAULT_MODEL_TIMEOUT_SEC = 120;
+/** Model turns the /init reviewer gets before it must answer. */
+export const REVIEW_MAX_TURNS = 8;
 
 /**
  * The request timeout for a session, or null for Pi's default. A cloud model
@@ -295,8 +297,9 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
   };
   // Other agents run as child runs: their own routing (chain, fallback, keys,
   // limits), and they inherit localOnly, the target scope and the sandbox.
-  const askChild = (to: string, task: string, signal: AbortSignal | undefined, title: string) =>
+  const askChild = (to: string, task: string, signal: AbortSignal | undefined, title: string, maxTurns?: number) =>
     askAgent({
+      maxTurns,
       cwd: workspace.path,
       source: opts.source,
       agent: to,
@@ -343,7 +346,8 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
       ask: async (prompt, signal) => {
         const problem = delegationProblem({ from: agent, to, toName: to.name, at: delegation, parentLocalOnly: localOnly, listed: false });
         if (problem) throw new SessionError("delegation_refused", problem);
-        return askChild(to.name, prompt, signal, "revisión de /init");
+        // The draft and its cited lines are in the prompt: a review is a few checks, not a new investigation.
+        return askChild(to.name, prompt, signal, "revisión de /init", REVIEW_MAX_TURNS);
       },
     };
   };
@@ -760,7 +764,30 @@ export type AskAgentOptions = {
   parent?: { runId: string; agent: string; localOnly: boolean; targetScope: string | null; sandbox: SandboxConfig | null; delegation: Delegation };
   /** A lab chain step: the scope it records and, for a sandboxed step, its microVM (instead of the parent's). */
   lab?: { targetScope: string; sandbox: SandboxConfig | null };
+  /**
+   * Model turns before the agent must answer: its tools go away and it is told
+   * to deliver what it has. Two turns later it is stopped.
+   */
+  maxTurns?: number;
 };
+
+const TURN_LIMIT_MESSAGE =
+  "Límite de pasos alcanzado: ya no tienes herramientas. Entrega ahora tu respuesta final con lo que ya comprobaste, en el formato pedido.";
+
+/** The maxTurns of askAgent on a session: returns the unsubscribe. */
+function limitTurns(session: OpenSession["runtime"]["session"], maxTurns: number) {
+  let turns = 0;
+  return session.subscribe((event) => {
+    if (event.type !== "turn_end") return;
+    turns += 1;
+    if (turns === maxTurns) {
+      session.setActiveToolsByName([]);
+      void session.steer(TURN_LIMIT_MESSAGE).catch(() => {});
+    } else if (turns >= maxTurns + 2) {
+      void session.abort();
+    }
+  });
+}
 
 /**
  * One task for one agent, start to finish, as its own run: the same routing as
@@ -793,6 +820,7 @@ export async function askAgent(opts: AskAgentOptions): Promise<AgentAnswer> {
   };
   if (opts.signal?.aborted) abort();
   opts.signal?.addEventListener("abort", abort, { once: true });
+  const stopLimit = opts.maxTurns ? limitTurns(s.runtime.session, opts.maxTurns) : null;
   let outcome;
   try {
     if (!cancelled) await s.runtime.session.prompt(opts.task);
@@ -801,6 +829,7 @@ export async function askAgent(opts: AskAgentOptions): Promise<AgentAnswer> {
     outcome = { status: "failed" as const, error: error instanceof Error ? error.message : String(error), output: "" };
   } finally {
     opts.signal?.removeEventListener("abort", abort);
+    stopLimit?.();
   }
   const runId = s.runId();
   await s.close(outcome.status, outcome.error ?? undefined);
