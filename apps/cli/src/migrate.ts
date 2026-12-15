@@ -9,6 +9,12 @@ const PI_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]
 const slug = (s: string) => s.toLowerCase().replace(/\bagent\b/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 // Scopes of the old lab chain become agents (plan: "Los scopes del lab se expresan como agentes").
 const LAB = { nist_planning: "planner", nist_execution: "executor", nist_review: "reviewer" } as const;
+// What each lab phase gets and hands on: the next phase (or the user) reads only the final answer.
+const LAB_CONTRACT: Record<(typeof LAB)[keyof typeof LAB], { description: string; returns: string }> = {
+  planner: { description: "Planifica las pruebas del laboratorio dentro del alcance", returns: "Pasos numerados con objetivo, host dentro del alcance, comando previsto y evidencia esperada." },
+  executor: { description: "Ejecuta los pasos autorizados del laboratorio", returns: "Cada comando ejecutado con su resultado resumido y la ruta de su evidencia; lo que falló, dicho como fallo." },
+  reviewer: { description: "Revisión adversaria de hallazgos y evidencias", returns: "Una lista de problemas (afirmación, evidencia, por qué no se sostiene), o exactamente OK." },
+};
 
 /**
  * One-off: the provider/account/model/agent tables of the old harness.db become
@@ -87,7 +93,8 @@ export async function migrate(dbPath: string) {
     write(slug(a.name), chainOf(a.name, "default"), tools, a.prompt ?? "");
     for (const [scope, lab] of Object.entries(LAB)) {
       if (policies.some((p) => p.agent === a.name && p.scope === scope)) {
-        write(lab, chainOf(a.name, scope), tools, `${a.prompt ?? ""}\n\nFase del laboratorio: ${scope.replace("nist_", "")}.`);
+        const c = LAB_CONTRACT[lab];
+        write(lab, chainOf(a.name, scope), tools, `${a.prompt ?? ""}\n\nFase del laboratorio: ${scope.replace("nist_", "")}.`, `description: ${JSON.stringify(c.description)}\nreturns: ${JSON.stringify(c.returns)}`);
       }
     }
   }

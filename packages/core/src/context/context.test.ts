@@ -161,6 +161,10 @@ describe("templates and proposal", () => {
     expect(executor.localOnly).toBe(true);
     expect(executor.middlewares).toEqual([{ name: "approvals", tools: ["bash"] }, "trim-results"]);
     expect(loadAgent("reviewer", ws)!.tools).toEqual(["read", "grep", "find", "ls"]);
+    // Contracts: the executor hands its steps to the local reviewer; the reviewer says what it returns.
+    expect(executor.delegates).toEqual(["reviewer"]);
+    expect(loadAgent("reviewer", ws)!.returns).toContain("OK");
+    expect(loadAgent("writer", ws)!.delegates).toBeUndefined();
   });
 
   test("audio: backup skill with an executable script", () => {

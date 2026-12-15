@@ -63,7 +63,15 @@ export function planTemplate(ws: string, inv: Inventory, template: Template, ans
     add(
       ".mimi/agents/executor.md",
       agentFile(
-        { description: "Ejecuta los pasos autorizados del laboratorio", model: local ?? undefined, localOnly: true, middlewares: [{ name: "approvals", tools: ["bash"] }, "trim-results"] },
+        {
+          description: "Ejecuta los pasos autorizados del laboratorio",
+          model: local ?? undefined,
+          localOnly: true,
+          middlewares: [{ name: "approvals", tools: ["bash"] }, "trim-results"],
+          receives: "Un paso del plan dentro del alcance de AGENTS.md: objetivo, hosts y comando previsto.",
+          returns: "Cada comando ejecutado con su resultado (salida resumida, código de salida) y la ruta de su evidencia; lo que falló, dicho como fallo.",
+          delegates: ["reviewer"],
+        },
         `${local ? "" : `<!-- ${noLocal} -->\n`}Ejecutas solo pasos dentro del alcance autorizado que describe AGENTS.md. Cada comando lo aprueba el usuario. Registra cada acción como pide AGENTS.md (por ejemplo, en el manifiesto de pasos) y no inventes resultados: si un comando falla, dilo.`,
       ),
       "D10: comandos y evidencias crudas solo con un modelo local, aprobando cada bash",
@@ -71,7 +79,14 @@ export function planTemplate(ws: string, inv: Inventory, template: Template, ans
     add(
       ".mimi/agents/reviewer.md",
       agentFile(
-        { description: "Revisión adversaria de hallazgos y evidencias", model: local ?? undefined, localOnly: true, tools: ["read", "grep", "find", "ls"] },
+        {
+          description: "Revisión adversaria de hallazgos y evidencias",
+          model: local ?? undefined,
+          localOnly: true,
+          tools: ["read", "grep", "find", "ls"],
+          receives: "Hallazgos o un borrador, con las rutas de sus evidencias.",
+          returns: "Una lista de problemas (afirmación, ruta de la evidencia, por qué no se sostiene o se sale del alcance), o exactamente OK.",
+        },
         `${local ? "" : `<!-- ${noLocal} -->\n`}Revisas como un evaluador hostil: intenta refutar cada hallazgo con las evidencias de la carpeta, marca lo que no está respaldado y lo que se sale del alcance. No modificas archivos; devuelves una lista de problemas con su ruta.`,
       ),
       "D10: la revisión también ve evidencias crudas, así que es local",
@@ -79,17 +94,38 @@ export function planTemplate(ws: string, inv: Inventory, template: Template, ans
     add(
       ".mimi/agents/writer.md",
       agentFile(
-        { description: "Redacta el informe a partir de hallazgos ya validados", model: cloud ?? undefined, tools: ["read", "edit", "write", "grep", "find", "ls"] },
+        {
+          description: "Redacta el informe a partir de hallazgos ya validados",
+          model: cloud ?? undefined,
+          tools: ["read", "edit", "write", "grep", "find", "ls"],
+          receives: "Hallazgos ya validados y resumidos (nunca registros ni capturas crudas).",
+          returns: "Las rutas de lo que escribió o cambió y lo que falta para cerrar la entrega.",
+        },
         "Redactas la entrega a partir de los hallazgos ya validados y resumidos. No abras registros ni capturas crudas: si te falta un dato, pídelo. Respeta los encabezados y límites que indica AGENTS.md.",
       ),
       "D10: el modelo en la nube solo trabaja sobre lo validado",
     );
   } else if (template === "dev") {
     add(".mimi/config.json", JSON.stringify({ agent: "dev", ...(exclude.length ? { exclude } : {}) }, null, 2) + "\n", "agente por defecto dev; .env y claves excluidos");
-    add(".mimi/agents/dev.md", agentFile({ description: "Desarrolla en este repo", model: cloud ?? undefined }, "Sigue AGENTS.md. Antes de dar algo por hecho, ejecuta los tests que declara el proyecto."), "el agente de trabajo, con el modelo por defecto");
+    add(".mimi/agents/dev.md", agentFile(
+        {
+          description: "Desarrolla en este repo",
+          model: cloud ?? undefined,
+          returns: "Qué cambió (archivos), cómo se comprobó (tests ejecutados y su resultado) y lo que queda pendiente.",
+          delegates: ["reviewer"],
+        },
+        "Sigue AGENTS.md. Antes de dar algo por hecho, ejecuta los tests que declara el proyecto."), "el agente de trabajo, con el modelo por defecto");
     add(
       ".mimi/agents/reviewer.md",
-      agentFile({ description: "Revisa cambios: errores, tests que faltan, deriva de AGENTS.md", model: (local ?? cloud) ?? undefined, tools: ["read", "grep", "find", "ls", "bash"] }, "Revisas el diff actual (git diff) contra AGENTS.md: errores, casos sin test y convenciones rotas. No modificas archivos."),
+      agentFile(
+        {
+          description: "Revisa cambios: errores, tests que faltan, deriva de AGENTS.md",
+          model: (local ?? cloud) ?? undefined,
+          tools: ["read", "grep", "find", "ls", "bash"],
+          receives: "Qué revisar: el diff actual o los archivos que indique quien delega.",
+          returns: "Una lista de problemas (archivo:línea, qué falla, cómo arreglarlo), del más grave al menos, o exactamente OK.",
+        },
+        "Revisas el diff actual (git diff) contra AGENTS.md: errores, casos sin test y convenciones rotas. No modificas archivos."),
       local ? "revisión barata con el modelo local" : "revisión con el modelo por defecto (no hay cuenta local)",
     );
   } else {
@@ -97,7 +133,13 @@ export function planTemplate(ws: string, inv: Inventory, template: Template, ans
     add(
       ".mimi/agents/audio.md",
       agentFile(
-        { description: "Mezcla y edición en Reaper por MCP", model: cloud ?? undefined, mcp: ["reaper"], middlewares: [{ name: "approvals", tools: ["mcp__reaper__cut_*", "mcp__reaper__delete_*", "bash"] }, "trim-results"] },
+        {
+          description: "Mezcla y edición en Reaper por MCP",
+          model: cloud ?? undefined,
+          mcp: ["reaper"],
+          middlewares: [{ name: "approvals", tools: ["mcp__reaper__cut_*", "mcp__reaper__delete_*", "bash"] }, "trim-results"],
+          returns: "Cada cambio como pista, FX, parámetro y valor antes → después, y el respaldo .RPP que se hizo.",
+        },
         "Trabajas sobre el proyecto de Reaper con las herramientas MCP. Antes de una edición destructiva, ejecuta la skill backup-rpp. Explica cada cambio de mezcla en términos de pista, FX y parámetro.",
       ),
       "Reaper por MCP; cortar o borrar pide aprobación",

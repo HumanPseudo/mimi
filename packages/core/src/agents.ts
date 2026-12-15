@@ -1,7 +1,9 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
-import { AgentFrontmatterSchema, NameSchema, type AgentFrontmatter } from "@harness/shared";
+import { AgentFrontmatterSchema, NameSchema, type AgentFrontmatter, type ROLES, type WorkspaceConfig } from "@harness/shared";
+
+export type Role = (typeof ROLES)[number];
 import { ConfigError, mimiHome } from "./files";
 
 export type Agent = AgentFrontmatter & { name: string; prompt: string; file: string; scope: "global" | "workspace" };
@@ -41,6 +43,38 @@ export function listAgents(workspacePath: string): Agent[] {
     }
   }
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * The agent that fills a role: the workspace's `roles` first, then an agent named
+ * like the role, then the legacy names (`reviewer` was the /init reviewer).
+ */
+export function roleAgent(role: Role, workspacePath: string, roles: WorkspaceConfig["roles"] = {}, legacy: string[] = []): Agent | null {
+  const named = roles?.[role];
+  if (named) return loadAgent(named, workspacePath);
+  for (const name of [role, ...legacy]) {
+    const agent = loadAgent(name, workspacePath);
+    if (agent) return agent;
+  }
+  return null;
+}
+
+/**
+ * The agent's contract, appended to its system prompt: what it gets, what its
+ * final answer must hold, and who it may delegate to (with their contracts).
+ */
+export function agentContract(agent: Agent, peers: Agent[] = []): string {
+  const parts: string[] = [];
+  if (agent.receives) parts.push(`## Input\n${agent.receives}`);
+  if (agent.returns) parts.push(`## Final answer\nEnd your work with a final answer that contains: ${agent.returns}\nWhoever asked reads only that answer.`);
+  if (peers.length) {
+    parts.push(
+      "## Delegating\nYou can hand a self-contained task to another agent with the `delegate` tool. It starts with no memory of this conversation: " +
+        "put in the task everything it needs (paths, scope, what you expect back). Its answer comes back to you; check it before relying on it.\n" +
+        peers.map((p) => `- ${p.name}: ${p.description ?? "(sin descripción)"}${p.returns ? `. Returns: ${p.returns}` : ""}`).join("\n"),
+    );
+  }
+  return parts.join("\n\n");
 }
 
 /**

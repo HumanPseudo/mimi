@@ -73,8 +73,51 @@ export const AgentFrontmatterSchema = z
     localOnly: z.boolean().optional(),
     /** Replaces the workspace's list. */
     middlewares: z.array(MiddlewareEntrySchema).optional(),
+    /** What this agent gets as input (from the user or from the agent that delegates to it). */
+    receives: z.string().min(1).optional(),
+    /** What its final answer must contain: the agent that delegated reads only this. */
+    returns: z.string().min(1).optional(),
+    /** Agents it may hand work to with the `delegate` tool; each runs as a child run. */
+    delegates: z.array(NameSchema).optional(),
   })
   .strict();
+
+/**
+ * One step of a chain: an agent, with what this chain changes of it. The
+ * step's final answer is the next step's input.
+ */
+export const ChainStepSchema = z
+  .object({
+    agent: NameSchema,
+    /** This chain only: another model chain for the agent. */
+    model: ModelRefSchema.optional(),
+    fallback: z.array(ModelRefSchema).optional(),
+    /** This chain only: the step runs local-only (and so do the steps after it). */
+    localOnly: z.boolean().optional(),
+    /** This chain only: replaces the agent's `delegates`. */
+    delegates: z.array(NameSchema).optional(),
+    /** The step picks who goes next among these agents (ends with `Siguiente: <agente>`). */
+    next: z.array(NameSchema).min(1).optional(),
+    /** The step's task. {{input}}: the user's request; {{previous}} and {{previous_agent}}: the step before. */
+    task: z.string().min(1).optional(),
+    /** Stop after this step for the user to review its answer: continue, edit it, ask for changes or cancel. */
+    pause: z.boolean().optional(),
+  })
+  .strict();
+
+/** Frontmatter of ~/.mimi/chains/<name>.md and .mimi/chains/<name>.md; the body is shared instructions. */
+export const ChainFrontmatterSchema = z
+  .object({
+    description: z.string().optional(),
+    steps: z.array(ChainStepSchema).min(1).max(10),
+  })
+  .strict();
+
+export type ChainStep = z.infer<typeof ChainStepSchema>;
+export type ChainFrontmatter = z.infer<typeof ChainFrontmatterSchema>;
+
+/** Roles mimi fills with an agent: `context-reviewer` reviews /init drafts. */
+export const ROLES = ["context-reviewer"] as const;
 
 /** .mimi/config.json */
 export const WorkspaceConfigSchema = z
@@ -84,6 +127,8 @@ export const WorkspaceConfigSchema = z
     /** Provider → account, e.g. { "nvidia": "nvidia-u" }: models of that provider use this account. */
     accounts: z.record(z.string().min(1), NameSchema).optional(),
     middlewares: z.array(MiddlewareEntrySchema).optional(),
+    /** Role → agent, e.g. { "context-reviewer": "code-reviewer" }. Without it, the agent named like the role. */
+    roles: z.record(z.enum(ROLES), NameSchema).optional(),
     /**
      * Paths or globs (relative to the folder) that nothing of mimi reads: the
      * context inventory, the RAG and the agent's file tools. Personal documents,
