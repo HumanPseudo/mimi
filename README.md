@@ -191,7 +191,10 @@ Its approval prompts wait for the dashboard (API) or are blocked (terminal).
 
 Roles: `/init` drafts are reviewed by the `context-reviewer` role, which is
 `roles["context-reviewer"]` of `.mimi/config.json`, else the agent named
-`context-reviewer`, else `reviewer`. The review is a child run too.
+`context-reviewer`, else `reviewer`. The review is a child run too. It gets
+the draft and the lines it cites, so it has 8 model turns: then its tools go
+away and it must answer with what it checked (two turns later it is stopped,
+and the draft goes on as not reviewed).
 
 Every final answer gets a procedural check (0 tokens): characters of a script
 the conversation does not use (a model mixing in Chinese, say), cited files or
