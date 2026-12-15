@@ -29,6 +29,9 @@ bun install
 ln -s "$PWD/apps/cli/bin/mimi" ~/.local/bin/mimi   # needs `bun` in PATH, or MIMI_BUN=/path/to/bun
 ```
 
+`bun run check` runs the typecheck, the dashboard's syntax and imports check
+and the tests, as CI does on every push and pull request.
+
 `bin/mimi` starts Bun from mimi's own folder and passes the workspace as
 `--cwd`, so a workspace's `.env` is never loaded into mimi's process.
 
