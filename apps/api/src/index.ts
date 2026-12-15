@@ -36,21 +36,38 @@ const app = new Hono();
 
 // The dashboard (apps/web): static files, no data in them. Its scripts come only from here.
 const web = join(import.meta.dir, "../../web");
-const PUBLIC: Record<string, string> = { "/": "index.html", "/app.js": "app.js", "/style.css": "style.css" };
-for (const [route, file] of Object.entries(PUBLIC)) {
-  app.get(route, () => {
-    const res = new Response(Bun.file(join(web, file)));
-    res.headers.set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'");
-    res.headers.set("Cache-Control", "no-store");
-    return res;
-  });
+const webRoot = web.endsWith("/") ? web : web + "/";
+const STATIC_EXT = new Set([".html", ".js", ".css", ".svg", ".png", ".ico", ".map", ".woff", ".woff2"]);
+
+function webAsset(pathname: string) {
+  const rel = (pathname === "/" ? "/index.html" : pathname).replace(/^\/+/, "");
+  if (!rel || rel.includes("..") || rel.includes("\\")) return null;
+  const ext = rel.slice(rel.lastIndexOf(".")).toLowerCase();
+  if (!ext || !STATIC_EXT.has(ext)) return null;
+  const full = join(web, rel);
+  if (full !== web && !full.startsWith(webRoot)) return null;
+  return Bun.file(full);
 }
+
 app.get("/openapi.json", (c) => c.json(openapi));
 app.get("/docs", (c) => c.html(swaggerHtml));
 
 app.use("*", async (c, next) => {
-  if (!Object.hasOwn(PUBLIC, c.req.path) && !["/openapi.json", "/docs"].includes(c.req.path) && !authorized(c.req.header("authorization"))) {
+  if (c.req.method === "GET" && webAsset(c.req.path)) return next();
+  if (["/openapi.json", "/docs"].includes(c.req.path)) return next();
+  if (!authorized(c.req.header("authorization"))) {
     return c.json({ ok: false, error: "unauthorized" }, 401);
+  }
+  await next();
+});
+
+app.get("*", async (c, next) => {
+  const file = webAsset(c.req.path);
+  if (file && (await file.exists())) {
+    const res = new Response(file);
+    res.headers.set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'");
+    res.headers.set("Cache-Control", "no-store");
+    return res;
   }
   await next();
 });
@@ -61,6 +78,7 @@ app.get("/workspaces", (c) => {
 });
 
 app.route("/runs", runsRoute);
+app.route("/chains", chainsRoute);
 app.route("/", configRoute);
 
 app.onError((err, c) => {
@@ -78,7 +96,6 @@ app.onError((err, c) => {
 // Live chats and scripts end as cancelled, not running forever.
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => void closeAll().finally(() => process.exit(signal === "SIGINT" ? 130 : 143)));
-app.route("/chains", chainsRoute);
 }
 
 const parsedPort = Number.parseInt(process.env.PORT ?? "7777", 10);
