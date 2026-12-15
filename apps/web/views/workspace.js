@@ -55,7 +55,6 @@ export async function workspaceScreen({ tab = "config", render }) {
   render(
     h("div", { class: "page-head" },
       h("div", { class: "page-head-main" },
-        h("p", { class: "eyebrow" }, "Proyecto"),
         h("h2", {}, "Workspace"),
         h("p", { class: "muted" }, "Archivos de configuración del workspace activo."),
       ),

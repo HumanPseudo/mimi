@@ -10,10 +10,25 @@ import { workspaceScreen } from "./views/workspace.js";
 import { skillsScreen } from "./views/skills.js";
 import { ragScreen } from "./views/rag.js";
 import { contextScreen } from "./views/context.js";
+import { icon } from "./lib/icons.js";
 
 const main = document.getElementById("main");
 const wsSelect = document.getElementById("workspace");
+const wsPath = document.getElementById("workspace-path");
 const navLinks = [...document.querySelectorAll(".main-nav a")];
+const menuToggle = document.getElementById("menu-toggle");
+const sidebar = document.getElementById("sidebar");
+const attention = document.getElementById("attention");
+
+for (const link of navLinks) link.prepend(icon(link.dataset.icon) ?? "");
+
+// Narrow screens: the sidebar folds into a menu that closes after each choice.
+const setMenu = (open) => {
+  sidebar.classList.toggle("open", open);
+  menuToggle.setAttribute("aria-expanded", String(open));
+};
+menuToggle.addEventListener("click", () => setMenu(!sidebar.classList.contains("open")));
+window.addEventListener("hashchange", () => setMenu(false));
 
 captureTokenFromHash();
 setUnauthorizedHandler(() => showLogin());
@@ -39,7 +54,6 @@ function showLogin() {
   render(
     h("div", { class: "auth-shell" },
       h("div", { class: "panel auth-card" },
-        h("p", { class: "eyebrow" }, "Acceso local"),
         h("h2", {}, "Conectar con mimi"),
         h("p", { class: "muted" }, "Abre el enlace que imprime la API al arrancar (", h("code", {}, "…/#token=…"), "), o pega aquí el token."),
         h("div", { class: "field" },
@@ -64,14 +78,52 @@ async function loadWorkspaces() {
   );
   if (!wsSelect.value && r.workspaces[0]) wsSelect.value = r.workspaces[0].id;
   setWorkspace(wsSelect.value || null);
+  showPath();
   return r.workspaces.length;
+}
+
+/** The folder under the picker: its last two parts, the whole path on hover. */
+function showPath() {
+  const path = wsSelect.selectedOptions[0]?.title ?? "";
+  wsPath.textContent = path ? `…/${path.split("/").filter(Boolean).slice(-2).join("/")}` : "";
+  wsPath.title = path;
 }
 
 wsSelect.addEventListener("change", () => {
   localStorage.setItem("mimi.workspace", wsSelect.value);
   setWorkspace(wsSelect.value);
+  showPath();
   route();
 });
+
+/**
+ * What waits for a decision, from any screen: paused chain steps and tool calls
+ * asking for approval. Both block an agent, so they stay in sight; the tab title
+ * counts them too.
+ */
+async function refreshAttention() {
+  const [p, a] = await Promise.all([
+    api("GET", "/chains/pauses").catch(() => ({ pauses: [] })),
+    api("GET", "/approvals?status=pending").catch(() => ({ approvals: [] })),
+  ]);
+  const items = [
+    ...p.pauses.map((x) => h("a", { href: "#/chains", class: "attention-item" },
+      h("span", { class: "attention-kind" }, "Revisar"),
+      h("span", {}, `${x.agent}, en la cadena ${x.chain} (paso ${x.step} de ${x.total})`),
+    )),
+    ...a.approvals.map((x) => h("a", { href: `#/runs/${x.runId}`, class: "attention-item" },
+      h("span", { class: "attention-kind" }, "Aprobar"),
+      h("span", {}, `${x.toolName}: ${x.reason ?? "pide permiso"}`),
+    )),
+  ];
+  attention.hidden = !items.length;
+  attention.replaceChildren(
+    h("p", { class: "attention-title" }, items.length === 1 ? "1 cosa espera tu decisión" : `${items.length} cosas esperan tu decisión`),
+    ...items,
+  );
+  document.title = items.length ? `(${items.length}) mimi` : "mimi";
+  menuToggle.textContent = items.length ? `Menú (${items.length})` : "Menú";
+}
 
 const NEEDS_WORKSPACE = new Set(["chat", "runs", "agents", "chains", "workspace", "context", "skills", "rag"]);
 
@@ -133,7 +185,6 @@ async function route() {
     if (e.status !== 401) {
       render(
         h("div", { class: "panel error-panel" },
-          h("p", { class: "eyebrow" }, "Error"),
           h("h2", {}, "Algo falló al cargar esta vista"),
           h("p", { class: "error" }, e.message),
           h("div", { class: "row" },
@@ -155,7 +206,6 @@ async function start() {
     render(
       h("div", { class: "auth-shell" },
         h("div", { class: "panel error-panel" },
-          h("p", { class: "eyebrow" }, "Conexión"),
           h("h2", {}, "No se pudo conectar con mimi"),
           h("p", { class: "error" }, e?.message ?? String(e)),
           h("p", { class: "muted" }, "Comprueba que la API esté corriendo y recarga la página."),
@@ -170,8 +220,11 @@ async function start() {
   }
   if (!started) {
     window.addEventListener("hashchange", route);
+    setInterval(() => void refreshAttention(), 4000);
     started = true;
   }
+  void refreshAttention();
+  needsSetup().then((v) => (document.getElementById("nav-start").hidden = !v), () => {});
   route();
 }
 

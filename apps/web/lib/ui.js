@@ -2,12 +2,28 @@ import { h } from "./dom.js";
 import { api } from "./api.js";
 
 export const fmtDate = (d) => (d ? new Date(d).toLocaleString() : "");
+
+/** "hace 5 min", "hoy 19:58", "ayer 08:10", "12 dic": what you need to find a run again. */
+export function when(d) {
+  if (!d) return "";
+  const t = new Date(d);
+  const mins = Math.round((Date.now() - t) / 60000);
+  if (mins < 1) return "ahora";
+  if (mins < 60) return `hace ${mins} min`;
+  const hm = t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const day = (x) => new Date(x).toDateString();
+  if (day(t) === day(Date.now())) return `hoy ${hm}`;
+  if (day(t) === day(Date.now() - 864e5)) return `ayer ${hm}`;
+  return t.toLocaleDateString([], { day: "numeric", month: "short" });
+}
 export const short = (s, n = 120) => (s && s.length > n ? s.slice(0, n) + "…" : s ?? "");
 export const money = (n) => `$${(n ?? 0).toFixed(n >= 100 ? 0 : 2)}`;
 export const tokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)} k` : String(n ?? 0));
 
+const STATUS = { done: "listo", failed: "falló", running: "en curso", cancelled: "cancelado", pending: "pendiente", approved: "aprobada", denied: "denegada", expired: "caducada" };
+
 export function statusEl(s) {
-  return h("span", { class: `status status-${s}` }, s);
+  return h("span", { class: `status status-${s}`, title: s }, STATUS[s] ?? s);
 }
 
 /** "spent / limit" with a bar; no limit: just the spend. */

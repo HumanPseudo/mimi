@@ -10,7 +10,6 @@ export async function skillsScreen({ scope, folder, render }) {
     render(
       h("div", { class: "page-head" },
         h("div", { class: "page-head-main" },
-          h("p", { class: "eyebrow" }, "Skill"),
           h("h2", {}, folder),
           h("p", { class: "muted" }, scope === "global" ? "~/.mimi/steps" : ".pi/skills"),
         ),
@@ -70,7 +69,6 @@ export async function skillsScreen({ scope, folder, render }) {
   render(
     h("div", { class: "page-head" },
       h("div", { class: "page-head-main" },
-        h("p", { class: "eyebrow" }, "Automatización"),
         h("h2", {}, "Skills"),
         h("p", { class: "muted" }, "Un script se ejecuta sin modelo (0 tokens) y queda en el historial, igual que ", h("code", {}, "mimi run"), "."),
       ),

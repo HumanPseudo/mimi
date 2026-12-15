@@ -75,7 +75,6 @@ export async function contextScreen({ render }) {
   render(
     h("div", { class: "page-head" },
       h("div", { class: "page-head-main" },
-        h("p", { class: "eyebrow" }, "Proyecto"),
         h("h2", {}, "Contexto"),
         h("p", { class: "muted" }, "Lo que el agente sabe de esta carpeta al empezar. El inventario se hace sin modelo; el borrador lo escribe el agente y nada se escribe sin tu aprobación."),
       ),
