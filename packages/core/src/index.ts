@@ -18,3 +18,4 @@ export * from "./delegate";
 export * from "./outcome";
 export * from "./chains";
 export * from "./seed";
+export * from "./lab";

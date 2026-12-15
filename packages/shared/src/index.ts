@@ -102,6 +102,8 @@ export const ChainStepSchema = z
     task: z.string().min(1).optional(),
     /** Stop after this step for the user to review its answer: continue, edit it, ask for changes or cancel. */
     pause: z.boolean().optional(),
+    /** The step's bash runs in the workspace's lab microVM (`lab` in .mimi/config.json), on a copy of the folder. */
+    sandbox: z.boolean().optional(),
   })
   .strict();
 
@@ -119,6 +121,31 @@ export type ChainFrontmatter = z.infer<typeof ChainFrontmatterSchema>;
 /** Roles mimi fills with an agent: `context-reviewer` reviews /init drafts. */
 export const ROLES = ["context-reviewer"] as const;
 
+/**
+ * The authorized lab of a workspace: what may be tested and the microVM that
+ * tests it. Every host must be named in targetScope (checked at launch).
+ */
+export const LabConfigSchema = z
+  .object({
+    /** Who authorized what: the systems by name, IP or CIDR, in words. */
+    targetScope: z.string().trim().min(1).max(2000),
+    /** Exact hosts, IPs or a.b.c.* the microVM may reach; nothing else. */
+    allowHosts: z.array(z.string().trim().min(1)).min(1).max(64),
+    image: z.string().trim().min(1).default("mi-lab-tools:latest"),
+    cpus: z.number().int().min(1).max(16).optional(),
+    memoryMb: z.number().int().min(128).max(65536).optional(),
+    timeoutSeconds: z.number().int().min(30).max(14400).optional(),
+    /** Copy the folder into the microVM (without excluded, sensitive or personal files). */
+    shareFolder: z.boolean().default(true),
+    /** The guest folder whose files come back, to <evidenceDir>/<run>/ of the workspace. */
+    evidenceDir: z
+      .string()
+      .regex(/^[\w.-]+(\/[\w.-]+)*$/)
+      .refine((p) => !p.split("/").includes(".."), "sin ..")
+      .default("evidencias"),
+  })
+  .strict();
+
 /** .mimi/config.json */
 export const WorkspaceConfigSchema = z
   .object({
@@ -135,6 +162,7 @@ export const WorkspaceConfigSchema = z
      * evidence that must not leave the machine.
      */
     exclude: z.array(z.string().min(1)).optional(),
+    lab: LabConfigSchema.optional(),
   })
   .strict();
 
@@ -187,4 +215,5 @@ export type AccountsFile = z.infer<typeof AccountsFileSchema>;
 export type AccountModel = z.infer<typeof AccountModelSchema>;
 export type AgentFrontmatter = z.infer<typeof AgentFrontmatterSchema>;
 export type WorkspaceConfig = z.infer<typeof WorkspaceConfigSchema>;
+export type LabConfig = z.infer<typeof LabConfigSchema>;
 export type MiddlewareEntry = z.infer<typeof MiddlewareEntrySchema>;

@@ -4,6 +4,7 @@ import type { AccountsFile } from "@harness/shared";
 import { isLocalAccount, loadAccounts } from "../accounts";
 import { loadAgent } from "../agents";
 import type { Inventory } from "./inventory";
+import { labChainText } from "../lab";
 
 export type Template = "lab" | "dev" | "audio";
 
@@ -105,6 +106,7 @@ export function planTemplate(ws: string, inv: Inventory, template: Template, ans
       ),
       "D10: el modelo en la nube solo trabaja sobre lo validado",
     );
+    add(".mimi/chains/lab.md", labChainText(), "la cadena del laboratorio: executor en la microVM → reviewer → tu revisión → writer; se lanza desde Laboratorio");
   } else if (template === "dev") {
     add(".mimi/config.json", JSON.stringify({ agent: "dev", ...(exclude.length ? { exclude } : {}) }, null, 2) + "\n", "agente por defecto dev; .env y claves excluidos");
     add(".mimi/agents/dev.md", agentFile(

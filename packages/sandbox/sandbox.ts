@@ -1,3 +1,6 @@
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, sep } from "node:path";
 import { Client, Sandbox } from "matchlock-sdk";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 
@@ -22,6 +25,13 @@ export type SandboxConfig = {
   dnsServers?: string[];
   /** Matchlock CLI path. Default: MATCHLOCK_BINARY or "matchlock". */
   binaryPath?: string;
+  /**
+   * Host files copied into workingDir before the first command. A copy: what
+   * the guest changes never reaches the host. Paths are relative to root.
+   */
+  files?: { root: string; paths: string[] };
+  /** Guest folder, relative to workingDir, whose regular files come back on close. */
+  evidenceDir?: string;
 };
 
 export type SandboxInfo = {
@@ -33,13 +43,61 @@ export type SandboxInfo = {
   memoryMb: number;
   workingDir: string;
   timeoutSeconds: number;
+  /** Files copied in from the host. */
+  filesIn: number;
+  evidenceDir: string | null;
 };
 
 export type SandboxRuntime = {
   info: SandboxInfo;
   operations: BashOperations;
-  close(): Promise<void>;
+  /** Ends the VM; with `collectTo`, the evidence folder's regular files are saved there first. */
+  close(collectTo?: string): Promise<{ files: string[] } | null>;
 };
+
+/** At most this much evidence comes back from one VM. */
+const EVIDENCE_MAX_FILES = 2000;
+const EVIDENCE_MAX_BYTES = 500 * 1024 * 1024;
+
+/** Copies the listed files into a fresh host folder, keeping their relative paths. */
+function stage(root: string, paths: string[]): string {
+  const dir = mkdtempSync(join(tmpdir(), "mimi-lab-in-"));
+  for (const rel of paths) {
+    const from = join(root, rel);
+    if (rel.startsWith("..") || relative(root, from).startsWith("..")) continue;
+    const st = lstatSync(from, { throwIfNoEntry: false });
+    if (!st?.isFile()) continue; // never a link: it could point outside the folder
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    copyFileSync(from, join(dir, rel));
+  }
+  return dir;
+}
+
+/**
+ * Moves the regular files of `from` into `to`. Links, devices and anything past
+ * the limits stay behind: a guest could plant a link to a host path.
+ */
+function keepRegularFiles(from: string, to: string): string[] {
+  const kept: string[] = [];
+  let bytes = 0;
+  const walk = (dir: string) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const abs = join(dir, e.name);
+      if (e.isDirectory()) walk(abs);
+      else if (e.isFile()) {
+        const size = lstatSync(abs).size;
+        if (kept.length >= EVIDENCE_MAX_FILES || bytes + size > EVIDENCE_MAX_BYTES) continue;
+        const rel = relative(from, abs);
+        mkdirSync(dirname(join(to, rel)), { recursive: true });
+        copyFileSync(abs, join(to, rel)); // /tmp may be another filesystem: no rename
+        kept.push(rel.split(sep).join("/"));
+        bytes += size;
+      }
+    }
+  };
+  walk(from);
+  return kept.sort();
+}
 
 const FORBIDDEN_HOSTS = new Set(["*", "*.*", "*.*.*", "*:*"]);
 
@@ -231,11 +289,26 @@ export async function startSandbox(config: SandboxConfig): Promise<SandboxRuntim
     memoryMb,
     workingDir,
     timeoutSeconds,
+    filesIn: 0,
+    evidenceDir: config.evidenceDir ?? null,
   };
+  if (config.evidenceDir && (config.evidenceDir.startsWith("/") || config.evidenceDir.split("/").includes(".."))) {
+    throw new Error("sandbox_evidence_dir_invalid");
+  }
 
   try {
     info.vmId = await client.create(sandbox.options());
     await client.exec(`mkdir -p ${shellQuote(workingDir)}`);
+    if (config.files?.paths.length) {
+      const staged = stage(config.files.root, config.files.paths);
+      try {
+        await client.copyIn(`${staged}/.`, workingDir);
+        info.filesIn = config.files.paths.length;
+      } finally {
+        rmSync(staged, { recursive: true, force: true });
+      }
+    }
+    if (config.evidenceDir) await client.exec(`mkdir -p ${shellQuote(`${workingDir}/${config.evidenceDir}`)}`);
   } catch (error) {
     await client.close().catch(() => undefined);
     throw error;
@@ -268,11 +341,24 @@ export async function startSandbox(config: SandboxConfig): Promise<SandboxRuntim
   return {
     info,
     operations,
-    async close() {
-      if (closed) return;
+    async close(collectTo) {
+      if (closed) return null;
       closed = true;
+      let collected: { files: string[] } | null = null;
+      if (collectTo && config.evidenceDir) {
+        const out = mkdtempSync(join(tmpdir(), "mimi-lab-out-"));
+        try {
+          await client.copyOut(`${workingDir}/${config.evidenceDir}/.`, out);
+          collected = { files: keepRegularFiles(out, collectTo) };
+        } catch {
+          collected = { files: [] };
+        } finally {
+          rmSync(out, { recursive: true, force: true });
+        }
+      }
       await client.close().catch(() => undefined);
       await client.remove().catch(() => undefined);
+      return collected;
     },
   };
 }

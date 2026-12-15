@@ -7,6 +7,7 @@ import type { AgentAnswer } from "./delegate";
 import { ConfigError, mimiHome } from "./files";
 import type { ApprovalRequest } from "./middleware";
 import type { ApprovalRow } from "./approvals";
+import type { SandboxConfig } from "@harness/sandbox";
 import { errorText } from "./outcome";
 
 /**
@@ -93,7 +94,8 @@ export function stepTask(c: StepContext): string {
     t
       .replaceAll("{{input}}", c.input)
       .replaceAll("{{previous}}", c.previous?.output ?? "")
-      .replaceAll("{{previous_agent}}", c.previous?.agent ?? "");
+      .replaceAll("{{previous_agent}}", c.previous?.agent ?? "")
+      .replaceAll("{{previous_run}}", c.previous?.runId ?? "");
   const task = c.step.task
     ? fill(c.step.task)
     : c.previous
@@ -146,7 +148,9 @@ export type StepRunner = (opts: {
   agentOverride: Partial<Pick<Agent, "model" | "fallback" | "delegates" | "localOnly">>;
   previous: AgentAnswer | null;
   /** The run this one hangs from: the step before, or the attempt it redoes (one tree per chain). */
-  parent: AgentAnswer | null;
+  parent: (AgentAnswer & { released?: boolean }) | null;
+  /** The step's bash runs in the lab microVM. */
+  sandbox: boolean;
   onStart?: (runId: string) => void;
 }) => Promise<AgentAnswer>;
 
@@ -167,6 +171,8 @@ export type RunChainOptions = {
   pauses?: "ask" | "all" | "skip";
   /** Writes fields into a step's run (the review decision). */
   note?: (runId: string, fields: Record<string, unknown>) => void;
+  /** The workspace's lab: its scope goes on every step, its microVM to the steps with `sandbox`. */
+  lab?: { targetScope: string; sandbox: SandboxConfig };
 };
 
 /**
@@ -182,7 +188,7 @@ export async function runChainWith(opts: Omit<RunChainOptions, "cwd" | "source" 
 
   const queue: ChainStep[] = [...chain.steps];
   const steps: AgentAnswer[] = [];
-  let previous: AgentAnswer | null = null;
+  let previous: (AgentAnswer & { released?: boolean }) | null = null;
   for (let i = 0; i < queue.length; i += 1) {
     if (opts.signal?.aborted) return { status: "cancelled", error: null, output: previous?.output ?? "", rootRunId: steps[0]?.runId ?? null, steps };
     const step = queue[i];
@@ -195,11 +201,12 @@ export async function runChainWith(opts: Omit<RunChainOptions, "cwd" | "source" 
     let task = baseTask;
     let answer: AgentAnswer;
     let redos = 0;
+    let released = false;
     let parent = previous;
     // A paused step can be redone with the user's comments; each try is its own run.
     for (;;) {
       try {
-        answer = await opts.run({ agent: step.agent, task, title: `cadena ${chain.name} · ${i + 1}/${total} · ${step.agent}${redos ? ` · rehecho ${redos}` : ""}`, agentOverride, previous, parent, onStart: (runId) => opts.onEvent?.({ type: "step_run", index: i, agent: step.agent, runId }) });
+        answer = await opts.run({ agent: step.agent, task, title: `cadena ${chain.name} · ${i + 1}/${total} · ${step.agent}${redos ? ` · rehecho ${redos}` : ""}`, agentOverride, previous, parent, sandbox: Boolean(step.sandbox), onStart: (runId) => opts.onEvent?.({ type: "step_run", index: i, agent: step.agent, runId }) });
       } catch (error) {
         // Before the first run there is no chain yet: the caller reports it (local_only_downgrade…).
         // Later, a step that cannot open (no account left) ends the chain it belongs to.
@@ -222,12 +229,17 @@ export async function runChainWith(opts: Omit<RunChainOptions, "cwd" | "source" 
       opts.note?.(answer.runId, { review: { action: decision.action, at: new Date().toISOString(), ...(decision.action === "redo" ? { feedback: decision.feedback } : {}) } });
       opts.onEvent?.({ type: "reviewed", index: i, agent: step.agent, action: decision.action });
       if (decision.action === "cancel") return { status: "cancelled", error: `cancelada en la revisión del paso ${i + 1} (${step.agent})`, output: answer.output, rootRunId: steps[0].runId, steps };
+      // The user read what goes on: from here, the next step need not stay local-only (D10).
       if (decision.action === "edit") {
         answer = { ...answer, output: decision.output };
         steps[steps.length - 1] = answer;
+        released = true;
         break;
       }
-      if (decision.action === "continue") break;
+      if (decision.action === "continue") {
+        released = true;
+        break;
+      }
       if (++redos > MAX_REDOS) return { status: "failed", error: `paso ${i + 1} (${step.agent}): más de ${MAX_REDOS} intentos`, output: answer.output, rootRunId: steps[0].runId, steps };
       parent = answer;
       task = `${baseTask}\n\n---\n\nTu respuesta anterior:\n${answer.output}\n\nEl usuario la revisó y pide estos cambios:\n${decision.feedback}\n\nEntrega la respuesta completa corregida.`;
@@ -240,7 +252,7 @@ export async function runChainWith(opts: Omit<RunChainOptions, "cwd" | "source" 
       opts.onEvent?.({ type: "picked", from: step.agent, agent: picked });
       queue.splice(i + 1, 0, { agent: picked });
     }
-    previous = answer;
+    previous = released ? { ...answer, released } : answer;
   }
   return { status: "done", error: null, output: previous?.output ?? "", rootRunId: steps[0]?.runId ?? null, steps };
 }

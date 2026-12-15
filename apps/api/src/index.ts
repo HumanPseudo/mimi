@@ -7,6 +7,7 @@ import { closeAll } from "./live";
 import { configRoute, HttpError } from "./routes/config";
 import { runsRoute } from "./routes/runs";
 import { chainsRoute } from "./routes/chains";
+import { labRoute } from "./routes/lab";
 import { openapi, swaggerHtml } from "./openapi";
 
 // Credentials leave the environment before any session spawns a process.
@@ -79,6 +80,7 @@ app.get("/workspaces", (c) => {
 
 app.route("/runs", runsRoute);
 app.route("/chains", chainsRoute);
+app.route("/lab", labRoute);
 app.route("/", configRoute);
 
 app.onError((err, c) => {

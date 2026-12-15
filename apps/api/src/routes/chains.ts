@@ -10,7 +10,7 @@ const PAUSE_MS = 60 * 60_000;
 type Pause = { req: ReviewRequest; workspace: string; since: Date; decide: (d: ReviewDecision) => void };
 const pauses = new Map<string, Pause>();
 
-function waitForReview(workspace: string) {
+export function waitForReview(workspace: string) {
   return (req: ReviewRequest) =>
     new Promise<ReviewDecision>((resolve) => {
       const id = req.answer.runId;

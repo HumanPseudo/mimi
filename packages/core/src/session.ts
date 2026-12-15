@@ -447,7 +447,10 @@ export async function openSession(opts: OpenSessionOptions): Promise<OpenSession
         stopRecording?.();
         finishRun(db, currentRun, { status, error: error ?? null });
         await runtime.dispose().catch(() => undefined);
-        await sandbox?.close();
+        // The guest's evidence folder comes back to <evidenceDir>/<run>/: regular files only.
+        const evidenceDir = sandbox?.info.evidenceDir ? join(sandbox.info.evidenceDir, currentRun) : null;
+        const evidence = await sandbox?.close(evidenceDir ? join(workspace.path, evidenceDir) : undefined);
+        if (evidence && evidenceDir) mergeRunMeta(db, currentRun, { evidence: { dir: evidenceDir, files: evidence.files } });
       },
     };
   } catch (error) {
@@ -715,6 +718,8 @@ export type AskAgentOptions = {
   onStart?: (runId: string) => void;
   /** The session that asks: the child is its child run and inherits from it. */
   parent?: { runId: string; agent: string; localOnly: boolean; targetScope: string | null; sandbox: SandboxConfig | null; delegation: Delegation };
+  /** A lab chain step: the scope it records and, for a sandboxed step, its microVM (instead of the parent's). */
+  lab?: { targetScope: string; sandbox: SandboxConfig | null };
 };
 
 /**
@@ -733,12 +738,12 @@ export async function askAgent(opts: AskAgentOptions): Promise<AgentAnswer> {
     approve: opts.approve,
     agentOverride: opts.agentOverride,
     persistSessions: false,
-    sandbox: parent?.sandbox ?? null,
+    sandbox: opts.lab ? opts.lab.sandbox : (parent?.sandbox ?? null),
     inheritLocalOnly: parent?.localOnly,
     // The parent already passed the localOnly check; a cloud parent's children may be cloud too.
     confirmLocalOnlyOff: parent ? !parent.localOnly : opts.confirmLocalOnlyOff,
     delegation: opts.delegation ?? (parent ? { depth: parent.delegation.depth + 1, ancestry: [...parent.delegation.ancestry, opts.agent] } : undefined),
-    run: { title: opts.title ?? null, parentRunId: parent?.runId || null, targetScope: parent?.targetScope ?? null, meta: { ...(parent && !opts.meta?.chain ? { delegatedBy: parent.agent } : {}), ...opts.meta } },
+    run: { title: opts.title ?? null, parentRunId: parent?.runId || null, targetScope: opts.lab?.targetScope ?? parent?.targetScope ?? null, meta: { ...(parent && !opts.meta?.chain ? { delegatedBy: parent.agent } : {}), ...opts.meta } },
   });
   opts.onStart?.(s.runId());
   let cancelled = false;
@@ -768,6 +773,7 @@ export async function askAgent(opts: AskAgentOptions): Promise<AgentAnswer> {
  * before as its parent, local-only carried forward.
  */
 export async function runChain(opts: RunChainOptions): Promise<ChainResult> {
+  if (!opts.lab && opts.chain.steps.some((s) => s.sandbox)) throw new SessionError("lab_required", "un paso de la cadena va en la microVM del laboratorio: lánzala desde Laboratorio");
   let reached = 0;
   const result = await runChainWith({
     note: (runId, fields) => mergeRunMeta(getHistory(), runId, fields),
@@ -776,7 +782,7 @@ export async function runChain(opts: RunChainOptions): Promise<ChainResult> {
       if (e.type === "step_end") reached = Math.max(reached, e.index + 1);
       opts.onEvent?.(e);
     },
-    run: ({ agent, task, title, agentOverride, parent, onStart }) =>
+    run: ({ agent, task, title, agentOverride, parent, sandbox, onStart }) =>
       askAgent({
         onStart,
         cwd: opts.cwd,
@@ -792,8 +798,10 @@ export async function runChain(opts: RunChainOptions): Promise<ChainResult> {
         confirmLocalOnlyOff: opts.confirmLocalOnlyOff,
         // Steps follow each other: each one may delegate as if the user had opened it.
         delegation: { depth: 0, ancestry: [agent] },
-        meta: { chain: opts.chain.name },
-        parent: parent ? { runId: parent.runId, agent: parent.agent, localOnly: parent.localOnly, targetScope: null, sandbox: null, delegation: { depth: 0, ancestry: [parent.agent] } } : undefined,
+        meta: { chain: opts.chain.name, ...(sandbox ? { labStep: true } : {}) },
+        lab: opts.lab ? { targetScope: opts.lab.targetScope, sandbox: sandbox ? opts.lab.sandbox : null } : undefined,
+        // After a step the user reviewed at a pause, local-only does not carry over (they read what goes on).
+        parent: parent ? { runId: parent.runId, agent: parent.agent, localOnly: parent.localOnly && !parent.released, targetScope: null, sandbox: null, delegation: { depth: 0, ancestry: [parent.agent] } } : undefined,
       }),
   });
   // The root run says how the whole chain ended: the dashboard stops waiting on it.

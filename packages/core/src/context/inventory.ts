@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
 import { loadWorkspace } from "../workspace";
 
@@ -89,6 +89,38 @@ export function personalPaths(files: string[]): string[] {
     else out.push(...hits);
   }
   return out.sort();
+}
+
+/** What a lab microVM may get of the folder, at most this much. */
+const SHARE_MAX_BYTES = 200 * 1024 * 1024;
+const SHARE_MAX_FILE = 50 * 1024 * 1024;
+
+/**
+ * The files copied into a lab microVM: what the folder holds (git-aware), minus
+ * `exclude`, sensitive and personal files, links and anything past the limits.
+ */
+export function shareableFiles(ws: string, exclude: string[] = []): { paths: string[]; bytes: number; left: string[]; truncated: boolean } {
+  const repo = existsSync(join(ws, ".git")) && git(ws, "rev-parse", "--is-inside-work-tree") === "true";
+  const listed = listFiles(ws, repo);
+  const all = listed.files.filter((f) => !isExcluded(f, exclude));
+  const sensitive = all.filter(isSensitive);
+  const personal = personalPaths(all.filter((f) => !isSensitive(f)));
+  const left = [...sensitive, ...personal];
+  const paths: string[] = [];
+  let bytes = 0;
+  let truncated = listed.truncated;
+  for (const f of all) {
+    if (isExcluded(f, left)) continue;
+    const st = lstatSync(join(ws, f), { throwIfNoEntry: false });
+    if (!st?.isFile()) continue;
+    if (st.size > SHARE_MAX_FILE || bytes + st.size > SHARE_MAX_BYTES) {
+      truncated = true;
+      continue;
+    }
+    paths.push(f);
+    bytes += st.size;
+  }
+  return { paths, bytes, left, truncated };
 }
 
 /** A path or glob of `exclude`: "docs/private/" (a folder), "*.pdf" (a glob) or an exact path. */
